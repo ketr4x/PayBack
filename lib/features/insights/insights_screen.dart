@@ -49,43 +49,16 @@ class InsightsScreen extends ConsumerWidget {
         data: (insights) {
           if (insights.totalPurchasesCount == 0) {
             return AdaptivePageBody(
-              child: EmptyState(
-                icon: Icons.insights_rounded,
-                title: 'No stats yet',
-                subtitle:
-                    'Track a few group purchases and repayments to see your recovery rate, monthly cashflow, category breakdown, and friend payback speed.',
-                actionLabel: 'Add First Purchase',
-                onAction: () => context.push('/purchases/new'),
-                secondaryActionLabel: 'Load Demo Data',
-                onSecondaryAction: () async {
-                  final hasFriends =
-                      (ref.read(friendsProvider).value ?? const []).isNotEmpty;
-                  final hasSquads =
-                      (ref.read(squadsProvider).value ?? const []).isNotEmpty;
-                  if (hasFriends || hasSquads) {
-                    final confirmed = await showDialog<bool>(
-                      context: context,
-                      builder: (ctx) => AlertDialog(
-                        title: const Text('Replace existing data?'),
-                        content: const Text(
-                          'Loading demo data will replace your existing friends and squads with sample records.',
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.of(ctx).pop(false),
-                            child: const Text('Cancel'),
-                          ),
-                          FilledButton(
-                            onPressed: () => Navigator.of(ctx).pop(true),
-                            child: const Text('Load Demo Data'),
-                          ),
-                        ],
-                      ),
-                    );
-                    if (confirmed != true || !context.mounted) return;
-                  }
-                  await ref.read(repositoryProvider).seedDemoData();
-                },
+              child: Center(
+                child: SingleChildScrollView(
+                  child: EmptyState(
+                    icon: Icons.insights_rounded,
+                    title: 'See your progress here',
+                    subtitle: 'Add a purchase to see how much you’ve paid for friends and how much they’ve paid back.',
+                    actionLabel: 'New Purchase',
+                    onAction: () => context.push('/purchases/new'),
+                  ),
+                ),
               ),
             );
           }
@@ -95,16 +68,13 @@ class InsightsScreen extends ConsumerWidget {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
               children: [
-                _RecoveryRingHeroCard(
-                  insights: insights,
-                  currency: currency,
-                ),
+                _RecoveryRingHeroCard(insights: insights, currency: currency),
                 const SizedBox(height: 14),
                 _KpiGrid(insights: insights, currency: currency),
                 const SizedBox(height: 24),
                 const SectionHeader(
                   title: 'Monthly Cashflow',
-                  subtitle: 'Friends\' shares fronted vs. collected back (6 months)',
+                  subtitle: 'What friends owed and paid back over six months',
                 ),
                 const SizedBox(height: 10),
                 _MonthlyCashflowCard(
@@ -146,10 +116,7 @@ class InsightsScreen extends ConsumerWidget {
 }
 
 class _RecoveryRingHeroCard extends StatelessWidget {
-  const _RecoveryRingHeroCard({
-    required this.insights,
-    required this.currency,
-  });
+  const _RecoveryRingHeroCard({required this.insights, required this.currency});
 
   final InsightsData insights;
   final CurrencyConfig currency;
@@ -163,100 +130,109 @@ class _RecoveryRingHeroCard extends StatelessWidget {
         ? PayBackColors.darkSurfaceVariant
         : PayBackColors.lightSurfaceVariant;
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 84,
-              height: 84,
-              child: TweenAnimationBuilder<double>(
-                tween: Tween<double>(begin: 0, end: insights.recoveryRate),
-                duration: const Duration(milliseconds: 650),
-                curve: Curves.easeOutCubic,
-                builder: (context, animatedValue, _) {
-                  return CustomPaint(
-                    painter: _RingPainter(
-                      progress: animatedValue,
-                      trackColor: trackColor,
-                      startColor: PayBackColors.emeraldBright,
-                      endColor: PayBackColors.emeraldDeep,
-                    ),
-                    child: Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            '$pct%',
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium
-                                ?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
-                          ),
-                          Text(
-                            'back',
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodySmall
-                                ?.copyWith(fontSize: 10.5),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
+    final ring = SizedBox(
+      width: 84,
+      height: 84,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween<double>(begin: 0, end: insights.recoveryRate),
+        duration: const Duration(milliseconds: 650),
+        curve: Curves.easeOutCubic,
+        builder: (context, animatedValue, _) {
+          return CustomPaint(
+            painter: _RingPainter(
+              progress: animatedValue,
+              trackColor: trackColor,
+              startColor: PayBackColors.emeraldBright,
+              endColor: PayBackColors.emeraldDeep,
             ),
-            const SizedBox(width: 18),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Overall Recovery',
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'You have collected back $pct% of your friends\' shares across ${insights.totalPurchasesCount} ${insights.totalPurchasesCount == 1 ? 'purchase' : 'purchases'}.',
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodySmall
-                        ?.copyWith(height: 1.35),
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 6,
+            child: Center(
+              child: SizedBox(
+                width: 62,
+                height: 62,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      _MiniMetricChip(
-                        label: 'Collected',
-                        minor: insights.totalRecoveredMinor,
-                        currency: currency,
-                        color: scheme.primary,
+                      Text(
+                        '$pct%',
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
                       ),
-                      _MiniMetricChip(
-                        label: 'Pending',
-                        minor: insights.totalOwedToMeMinor,
-                        currency: currency,
-                        color: insights.totalOwedToMeMinor > 0
-                            ? PayBackColors.amber
-                            : scheme.primary,
+                      Text(
+                        'back',
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(fontSize: 10.5),
                       ),
                     ],
                   ),
-                ],
+                ),
               ),
             ),
+          );
+        },
+      ),
+    );
+    final details = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Overall Recovery',
+          style: Theme.of(context).textTheme.titleMedium
+              ?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'You’ve collected $pct% of your friends\' shares across ${insights.totalPurchasesCount} ${insights.totalPurchasesCount == 1 ? 'purchase' : 'purchases'}.',
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(height: 1.35),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 10,
+          runSpacing: 6,
+          children: [
+            _MiniMetricChip(
+              label: 'Collected',
+              minor: insights.totalRecoveredMinor,
+              currency: currency,
+              color: scheme.primary,
+            ),
+            _MiniMetricChip(
+              label: 'Pending',
+              minor: insights.totalOwedToMeMinor,
+              currency: currency,
+              color: insights.totalOwedToMeMinor > 0
+                  ? PayBackColors.amber
+                  : scheme.primary,
+            ),
           ],
+        ),
+      ],
+    );
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact =
+                constraints.maxWidth <
+                100 + MediaQuery.textScalerOf(context).scale(175);
+            if (compact) {
+              return Column(spacing: 16, children: [ring, details]);
+            }
+            return Row(
+              spacing: 18,
+              children: [
+                ring,
+                Expanded(child: details),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -284,15 +260,14 @@ class _MiniMetricChip extends StatelessWidget {
         color: color.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(10),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+      child: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 5,
         children: [
           Text(
-            '$label: ',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                ),
+            label,
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(fontSize: 11.5, fontWeight: FontWeight.w600),
           ),
           MoneyText(
             minor,
@@ -362,10 +337,7 @@ class _RingPainter extends CustomPainter {
 }
 
 class _KpiGrid extends StatelessWidget {
-  const _KpiGrid({
-    required this.insights,
-    required this.currency,
-  });
+  const _KpiGrid({required this.insights, required this.currency});
 
   final InsightsData insights;
   final CurrencyConfig currency;
@@ -387,9 +359,8 @@ class _KpiGrid extends StatelessWidget {
               insights.totalFrontedLifetimeMinor,
               currency: currency,
               compactZeroDecimals: true,
-              style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w800,
-                  ),
+              style: Theme.of(context).textTheme.titleLarge
+                  ?.copyWith(fontWeight: FontWeight.w800),
             ),
             caption: '${insights.activePurchasesCount} active right now',
           ),
@@ -402,9 +373,8 @@ class _KpiGrid extends StatelessWidget {
             iconColor: const Color(0xFF7C3AED),
             valueWidget: Text(
               avgLabel,
-              style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w800,
-                  ),
+              style: Theme.of(context).textTheme.titleLarge
+                  ?.copyWith(fontWeight: FontWeight.w800),
             ),
             caption: 'across settled shares',
           ),
@@ -454,9 +424,8 @@ class _StatTile extends StatelessWidget {
                     label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(fontWeight: FontWeight.w600),
                   ),
                 ),
               ],
@@ -468,9 +437,8 @@ class _StatTile extends StatelessWidget {
               caption,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    fontSize: 11.5,
-                  ),
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(fontSize: 11.5),
             ),
           ],
         ),
@@ -480,10 +448,7 @@ class _StatTile extends StatelessWidget {
 }
 
 class _MonthlyCashflowCard extends StatelessWidget {
-  const _MonthlyCashflowCard({
-    required this.months,
-    required this.currency,
-  });
+  const _MonthlyCashflowCard({required this.months, required this.currency});
 
   final List<MonthlyCashflow> months;
   final CurrencyConfig currency;
@@ -491,8 +456,9 @@ class _MonthlyCashflowCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final frontedColor =
-        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final frontedColor = isDark
+        ? const Color(0xFF475569)
+        : const Color(0xFF94A3B8);
     const collectedColor = PayBackColors.emeraldBright;
 
     final maxVal = months.fold<int>(0, (m, item) {
@@ -515,10 +481,7 @@ class _MonthlyCashflowCard extends StatelessWidget {
                 runSpacing: 6,
                 children: [
                   _LegendDot(color: frontedColor, label: 'Fronted for friends'),
-                  const _LegendDot(
-                    color: collectedColor,
-                    label: 'Collected back',
-                  ),
+                  const _LegendDot(color: collectedColor, label: 'Paid back'),
                 ],
               ),
             ),
@@ -537,8 +500,9 @@ class _MonthlyCashflowCard extends StatelessWidget {
                       getTooltipItem: (group, groupIndex, rod, rodIndex) {
                         final item = months[group.x.toInt()];
                         final isFronted = rodIndex == 0;
-                        final amountMinor =
-                            isFronted ? item.frontedMinor : item.collectedMinor;
+                        final amountMinor = isFronted
+                            ? item.frontedMinor
+                            : item.collectedMinor;
                         return BarTooltipItem(
                           '${isFronted ? 'Fronted' : 'Collected'}\n'
                           '${MoneyFormatter.format(amountMinor, currency, compactZeroDecimals: true)}',
@@ -556,9 +520,7 @@ class _MonthlyCashflowCard extends StatelessWidget {
                     drawVerticalLine: false,
                     horizontalInterval: maxY / 4,
                     getDrawingHorizontalLine: (_) => FlLine(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .outline
+                      color: Theme.of(context).colorScheme.outline
                           .withValues(alpha: 0.45),
                       strokeWidth: 1,
                       dashArray: [4, 4],
@@ -582,10 +544,8 @@ class _MonthlyCashflowCard extends StatelessWidget {
                             value >= 1000
                                 ? '${(value / 1000).toStringAsFixed(1)}k'
                                 : value.toInt().toString(),
-                            style:
-                                Theme.of(context).textTheme.bodySmall?.copyWith(
-                                      fontSize: 11,
-                                    ),
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(fontSize: 11),
                           );
                         },
                       ),
@@ -602,9 +562,7 @@ class _MonthlyCashflowCard extends StatelessWidget {
                             padding: const EdgeInsets.only(top: 6),
                             child: Text(
                               DateHelpers.monthShort(months[idx].month),
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .bodySmall
+                              style: Theme.of(context).textTheme.bodySmall
                                   ?.copyWith(
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w600,
@@ -674,11 +632,12 @@ class _LegendDot extends StatelessWidget {
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 6),
-        Text(
-          label,
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
+        Flexible(
+          child: Text(
+            label,
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(fontWeight: FontWeight.w600),
+          ),
         ),
       ],
     );
@@ -724,7 +683,9 @@ class _CategoryBreakdownCard extends StatelessWidget {
                             width: 34,
                             height: 34,
                             decoration: BoxDecoration(
-                              color: item.category.color.withValues(alpha: 0.14),
+                              color: item.category.color.withValues(
+                                alpha: 0.14,
+                              ),
                               borderRadius: BorderRadius.circular(10),
                             ),
                             child: Icon(
@@ -740,9 +701,7 @@ class _CategoryBreakdownCard extends StatelessWidget {
                               children: [
                                 Text(
                                   item.category.label,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .bodyMedium
+                                  style: Theme.of(context).textTheme.bodyMedium
                                       ?.copyWith(fontWeight: FontWeight.w600),
                                 ),
                                 Text(
@@ -752,17 +711,19 @@ class _CategoryBreakdownCard extends StatelessWidget {
                               ],
                             ),
                           ),
-                          MoneyText(
-                            item.totalMinor,
-                            currency: currency,
-                            compactZeroDecimals: true,
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleSmall
-                                ?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  color: Theme.of(context).colorScheme.onSurface,
-                                ),
+                          Flexible(
+                            child: MoneyText(
+                              item.totalMinor,
+                              currency: currency,
+                              compactZeroDecimals: true,
+                              style: Theme.of(context).textTheme.titleSmall
+                                  ?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurface,
+                                  ),
+                            ),
                           ),
                         ],
                       ),
@@ -794,10 +755,7 @@ class _CategoryBreakdownCard extends StatelessWidget {
 }
 
 class _PaybackLeaderboardCard extends StatelessWidget {
-  const _PaybackLeaderboardCard({
-    required this.stats,
-    required this.currency,
-  });
+  const _PaybackLeaderboardCard({required this.stats, required this.currency});
 
   final List<FriendPaybackStat> stats;
   final CurrencyConfig currency;
@@ -830,10 +788,10 @@ class _PaybackLeaderboardCard extends StatelessWidget {
                 final tone = stat.avgPaybackDays == null
                     ? BadgeTone.neutral
                     : stat.avgPaybackDays! <= 3
-                        ? BadgeTone.emerald
-                        : stat.avgPaybackDays! <= 7
-                            ? BadgeTone.sky
-                            : BadgeTone.amber;
+                    ? BadgeTone.emerald
+                    : stat.avgPaybackDays! <= 7
+                    ? BadgeTone.sky
+                    : BadgeTone.amber;
 
                 return ListTile(
                   onTap: () {

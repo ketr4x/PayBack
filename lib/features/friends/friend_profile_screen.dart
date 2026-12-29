@@ -37,6 +37,29 @@ class FriendProfileScreen extends ConsumerStatefulWidget {
 class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
   int _selectedTab = 0;
 
+  void _notify(String message, {Future<void> Function()? undo}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          action: undo == null
+              ? null
+              : SnackBarAction(label: 'Undo', onPressed: () => _save(undo)),
+        ),
+      );
+  }
+
+  Future<void> _save(Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (error, stack) {
+      debugPrint('Could not update friend: $error\n$stack');
+      _notify('Could not save your changes. Please try again.');
+    }
+  }
+
   String _firstName(String fullName) {
     final trimmed = fullName.trim();
     if (trimmed.isEmpty) return 'Friend';
@@ -70,7 +93,9 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
   Future<void> _editFriend(Friend friend) async {
     final result = await showFriendFormSheet(context, existing: friend);
     if (result == null || !mounted) return;
-    await ref.read(repositoryProvider).updateFriend(
+    await ref
+        .read(repositoryProvider)
+        .updateFriend(
           id: friend.id,
           name: result.name,
           handle: result.handle,
@@ -78,10 +103,7 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
           avatarColor: result.avatarColor,
           emoji: result.emoji,
         );
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Updated ${result.name}.')),
-    );
+    _notify('Updated ${result.name}.');
   }
 
   Future<void> _deleteFriend(Friend friend) async {
@@ -90,7 +112,7 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
       builder: (ctx) => AlertDialog(
         title: Text('Delete ${friend.name}?'),
         content: const Text(
-          'This will permanently remove this friend along with their shares and payment records, adjusting affected purchases.',
+          'This permanently deletes their shares and payments. Purchases shared only with them will be deleted. Other purchase totals will be reduced by their share.',
         ),
         actions: [
           TextButton(
@@ -126,11 +148,11 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
     final sheetResult = await showRecordPaymentSheet(
       context,
       title: 'Settle with ${friend.name}',
-      subtitle:
-          'Payments are allocated FIFO starting from the oldest unpaid purchase.',
+      subtitle: detail.unpaidShares.length > 1
+          ? '${detail.unpaidShares.length} open purchases. The oldest is paid first.'
+          : detail.unpaidShares.single.purchaseTitle ?? 'Shared purchase',
       remainingMinor: detail.summary.totalOwedMinor,
       currency: currency,
-      confirmLabel: 'Record Payment',
     );
     if (sheetResult == null || !mounted) return;
 
@@ -143,45 +165,44 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
       paidAt: sheetResult.paidAt,
     );
     if (!mounted) return;
-    if (result.appliedMinor <= 0) return;
+    if (result.appliedMinor <= 0) {
+      _notify('No payment recorded. This balance has already been cleared.');
+      return;
+    }
 
     HapticFeedback.mediumImpact();
     final formatted = MoneyFormatter.format(result.appliedMinor, currency);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Recorded $formatted from ${friend.name}.'),
-        action: SnackBarAction(
-          label: 'Undo',
-          onPressed: () => repo.deletePaymentBatch(result.batchId),
-        ),
-      ),
+    final extra = result.unappliedMinor > 0
+        ? ' ${MoneyFormatter.format(result.unappliedMinor, currency)} was not applied.'
+        : '';
+    _notify(
+      'Recorded $formatted from ${friend.name}.$extra',
+      undo: () => repo.deletePaymentBatch(result.batchId),
     );
   }
 
   Future<void> _copyReminder(
-    FriendDetailData detail,
-    CurrencyConfig currency,
-    AppSettingsData settings,
-  ) async {
+    String message,
+    Friend friend, {
+    BuildContext? sheet,
+  }) async {
     HapticFeedback.selectionClick();
-    final message = _buildReminderMessage(detail, currency, settings);
-    await Clipboard.setData(ClipboardData(text: message));
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Reminder copied for ${detail.summary.friend.name}.'),
-      ),
-    );
+    try {
+      await Clipboard.setData(ClipboardData(text: message));
+      if (sheet != null && sheet.mounted) Navigator.of(sheet).pop();
+      _notify('Reminder copied for ${friend.name}.');
+    } on PlatformException {
+      _notify('Could not copy the reminder. Try sharing it instead.');
+    }
   }
 
-  Future<void> _shareReminder(
-    FriendDetailData detail,
-    CurrencyConfig currency,
-    AppSettingsData settings,
-  ) async {
+  Future<void> _shareReminder(String message) async {
     HapticFeedback.selectionClick();
-    final message = _buildReminderMessage(detail, currency, settings);
-    await SharePlus.instance.share(ShareParams(text: message));
+    try {
+      await SharePlus.instance.share(ShareParams(text: message));
+    } on PlatformException {
+      _notify('Could not open sharing. Try copying the reminder instead.');
+    }
   }
 
   Future<void> _showReminderPreviewSheet(
@@ -197,24 +218,15 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (ctx) => _ReminderPreviewSheet(
-        friend: friend,
-        message: message,
-        hasPaymentDetails: settings.paymentDetails.trim().isNotEmpty,
-        onCopy: () async {
-          HapticFeedback.selectionClick();
-          await Clipboard.setData(ClipboardData(text: message));
-          if (!ctx.mounted) return;
-          Navigator.of(ctx).pop();
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Reminder copied for ${friend.name}.')),
-          );
-        },
-        onShare: () async {
-          HapticFeedback.selectionClick();
-          await SharePlus.instance.share(ShareParams(text: message));
-        },
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: _ReminderPreviewSheet(
+          friend: friend,
+          message: message,
+          hasPaymentDetails: settings.paymentDetails.trim().isNotEmpty,
+          onCopy: () => _copyReminder(message, friend, sheet: ctx),
+          onShare: () => _shareReminder(message),
+        ),
       ),
     );
   }
@@ -225,20 +237,17 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
   ) async {
     final repo = ref.read(repositoryProvider);
     final paymentId = await repo.markSharePaid(shareId: share.id);
-    if (paymentId == null || !mounted) return;
+    if (!mounted) return;
+    if (paymentId == null) {
+      _notify('No payment recorded. This share is no longer outstanding.');
+      return;
+    }
 
     HapticFeedback.mediumImpact();
     final amountStr = MoneyFormatter.format(share.remainingMinor, currency);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'Marked ${share.purchaseTitle ?? 'item'} ($amountStr) paid.',
-        ),
-        action: SnackBarAction(
-          label: 'Undo',
-          onPressed: () => repo.deletePayment(paymentId),
-        ),
-      ),
+    _notify(
+      'Marked ${share.purchaseTitle ?? 'item'} ($amountStr) paid.',
+      undo: () => repo.deletePayment(paymentId),
     );
   }
 
@@ -249,11 +258,10 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
     final sheetResult = await showRecordPaymentSheet(
       context,
       title: share.purchaseTitle ?? 'Record Payment',
-      subtitle:
-          'Remaining share for ${share.friend.name}: ${MoneyFormatter.format(share.remainingMinor, currency)}',
+      subtitle: 'Payment from ${share.friend.name}',
+      prefillFullAmount: false,
       remainingMinor: share.remainingMinor,
       currency: currency,
-      confirmLabel: 'Record Payment',
     );
     if (sheetResult == null || !mounted) return;
 
@@ -265,18 +273,17 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
       note: sheetResult.note,
       paidAt: sheetResult.paidAt,
     );
-    if (paymentId == null || !mounted) return;
+    if (!mounted) return;
+    if (paymentId == null) {
+      _notify('No payment recorded. This share is no longer outstanding.');
+      return;
+    }
 
     HapticFeedback.mediumImpact();
     final amountStr = MoneyFormatter.format(sheetResult.amountMinor, currency);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Recorded $amountStr payment.'),
-        action: SnackBarAction(
-          label: 'Undo',
-          onPressed: () => repo.deletePayment(paymentId),
-        ),
-      ),
+    _notify(
+      'Recorded $amountStr for ${share.purchaseTitle ?? 'this purchase'}.',
+      undo: () => repo.deletePayment(paymentId),
     );
   }
 
@@ -290,7 +297,7 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Undo payment?'),
         content: Text(
-          'Remove the $amountStr payment for "${payment.purchaseTitle ?? 'this purchase'}"? The balance will be reopened.',
+          'Remove the $amountStr payment for "${payment.purchaseTitle ?? 'this purchase'}"? The outstanding balance will increase by this amount.',
         ),
         actions: [
           TextButton(
@@ -308,12 +315,9 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
     await ref.read(repositoryProvider).deletePayment(payment.id);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Removed $amountStr payment.')),
-    );
+    _notify('Removed $amountStr payment.');
   }
 
   @override
@@ -332,12 +336,12 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
           if (friend != null) ...[
             IconButton(
               tooltip: 'Edit Friend',
-              onPressed: () => _editFriend(friend),
+              onPressed: () => _save(() => _editFriend(friend)),
               icon: const Icon(Icons.edit_outlined),
             ),
             IconButton(
               tooltip: 'Delete Friend',
-              onPressed: () => _deleteFriend(friend),
+              onPressed: () => _save(() => _deleteFriend(friend)),
               icon: const Icon(Icons.delete_outline_rounded),
             ),
           ],
@@ -379,10 +383,7 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
             return ListView(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
               children: [
-                _FriendHeroCard(
-                  summary: summary,
-                  currency: currency,
-                ),
+                _FriendHeroCard(summary: summary, currency: currency),
                 const SizedBox(height: 14),
                 // Primary Action Bar
                 if (owesMoney) ...[
@@ -391,10 +392,10 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
                     child: FilledButton.icon(
                       onPressed: () {
                         HapticFeedback.lightImpact();
-                        _settleFriendFifo(data, currency);
+                        _save(() => _settleFriendFifo(data, currency));
                       },
                       icon: const Icon(Icons.check_circle_rounded),
-                      label: const Text('Record Payment / Settle'),
+                      label: const Text('Record Payment'),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -402,10 +403,15 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
                     children: [
                       Expanded(
                         child: OutlinedButton.icon(
-                          onPressed: () =>
-                              _copyReminder(data, currency, settings),
+                          onPressed: () => _copyReminder(
+                            _buildReminderMessage(data, currency, settings),
+                            f,
+                          ),
                           icon: const Icon(Icons.copy_rounded, size: 18),
-                          label: const Text('Copy Reminder'),
+                          label: const Text(
+                            'Copy Reminder',
+                            textAlign: TextAlign.center,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -427,8 +433,9 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
                       const SizedBox(width: 8),
                       IconButton.outlined(
                         tooltip: 'Share reminder',
-                        onPressed: () =>
-                            _shareReminder(data, currency, settings),
+                        onPressed: () => _shareReminder(
+                          _buildReminderMessage(data, currency, settings),
+                        ),
                         style: IconButton.styleFrom(
                           minimumSize: const Size(48, 48),
                           shape: RoundedRectangleBorder(
@@ -446,10 +453,16 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
                   child: FilledButton.tonalIcon(
                     onPressed: () {
                       HapticFeedback.lightImpact();
-                      context.push('/purchases/new?friendId=${widget.friendId}');
+                      context.push(
+                        '/purchases/new?friendId=${widget.friendId}',
+                      );
                     },
                     icon: const Icon(Icons.add_rounded, size: 19),
-                    label: Text('Split with $firstName'),
+                    label: Text(
+                      'Split with $firstName',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 22),
@@ -462,7 +475,7 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
                     ),
                     const ButtonSegment<int>(
                       value: 1,
-                      label: Text('Settled & Payments'),
+                      label: Text('History'),
                       icon: Icon(Icons.history_rounded, size: 18),
                     ),
                   ],
@@ -503,12 +516,14 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
           _UnpaidShareCard(
             share: detail.unpaidShares[i],
             currency: currency,
-            onTap: () => context
-                .push('/purchases/${detail.unpaidShares[i].purchaseId}'),
+            onTap: () =>
+                context.push('/purchases/${detail.unpaidShares[i].purchaseId}'),
             onMarkPaid: () =>
-                _markSharePaid(detail.unpaidShares[i], currency),
-            onPartial: () =>
-                _recordPartialSharePayment(detail.unpaidShares[i], currency),
+                _save(() => _markSharePaid(detail.unpaidShares[i], currency)),
+            onPartial: () => _save(
+              () =>
+                  _recordPartialSharePayment(detail.unpaidShares[i], currency),
+            ),
           ),
           if (i < detail.unpaidShares.length - 1) const SizedBox(height: 12),
         ],
@@ -522,8 +537,7 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
         child: EmptyState(
           icon: Icons.history_rounded,
           title: 'No history yet',
-          subtitle:
-              'Recorded payments and settled purchases with this friend will appear here.',
+          subtitle: 'Recorded payments and settled purchases with this friend will appear here.',
         ),
       );
     }
@@ -534,9 +548,8 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
         if (detail.payments.isNotEmpty) ...[
           Text(
             'Payment Timeline (${detail.payments.length})',
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
+            style: Theme.of(context).textTheme.titleSmall
+                ?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 10),
           Card(
@@ -548,11 +561,13 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
                     payment: detail.payments[i],
                     currency: currency,
                     onTap: detail.payments[i].purchaseId != null
-                        ? () => context
-                            .push('/purchases/${detail.payments[i].purchaseId}')
+                        ? () => context.push(
+                            '/purchases/${detail.payments[i].purchaseId}',
+                          )
                         : null,
-                    onUndo: () =>
-                        _undoPaymentRecord(detail.payments[i], currency),
+                    onUndo: () => _save(
+                      () => _undoPaymentRecord(detail.payments[i], currency),
+                    ),
                   ),
                   if (i < detail.payments.length - 1) const Divider(height: 1),
                 ],
@@ -564,17 +579,17 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
           if (detail.payments.isNotEmpty) const SizedBox(height: 20),
           Text(
             'Settled Purchases (${detail.settledShares.length})',
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
+            style: Theme.of(context).textTheme.titleSmall
+                ?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 10),
           for (var i = 0; i < detail.settledShares.length; i++) ...[
             _SettledShareCard(
               share: detail.settledShares[i],
               currency: currency,
-              onTap: () => context
-                  .push('/purchases/${detail.settledShares[i].purchaseId}'),
+              onTap: () => context.push(
+                '/purchases/${detail.settledShares[i].purchaseId}',
+              ),
             ),
             if (i < detail.settledShares.length - 1) const SizedBox(height: 10),
           ],
@@ -585,10 +600,7 @@ class _FriendProfileScreenState extends ConsumerState<FriendProfileScreen> {
 }
 
 class _FriendHeroCard extends StatelessWidget {
-  const _FriendHeroCard({
-    required this.summary,
-    required this.currency,
-  });
+  const _FriendHeroCard({required this.summary, required this.currency});
 
   final FriendSummary summary;
   final CurrencyConfig currency;
@@ -677,9 +689,7 @@ class _FriendHeroCard extends StatelessWidget {
                               ),
                               child: Text(
                                 friend.note!,
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .bodySmall
+                                style: Theme.of(context).textTheme.bodySmall
                                     ?.copyWith(fontSize: 12),
                               ),
                             ),
@@ -692,22 +702,27 @@ class _FriendHeroCard extends StatelessWidget {
                 const SizedBox(height: 18),
                 Container(
                   width: double.infinity,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
                   decoration: BoxDecoration(
                     color: isSettled
                         ? scheme.primaryContainer.withValues(alpha: 0.38)
                         : (summary.hasOverdue
-                            ? PayBackColors.rose
-                                .withValues(alpha: isDark ? 0.16 : 0.09)
-                            : scheme.primaryContainer.withValues(alpha: 0.48)),
+                              ? PayBackColors.rose.withValues(
+                                  alpha: isDark ? 0.16 : 0.09,
+                                )
+                              : scheme.primaryContainer.withValues(
+                                  alpha: 0.48,
+                                )),
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(
                       color: isSettled
                           ? scheme.primary.withValues(alpha: 0.20)
                           : (summary.hasOverdue
-                              ? PayBackColors.rose.withValues(alpha: 0.28)
-                              : scheme.primary.withValues(alpha: 0.22)),
+                                ? PayBackColors.rose.withValues(alpha: 0.28)
+                                : scheme.primary.withValues(alpha: 0.22)),
                     ),
                   ),
                   child: Row(
@@ -723,20 +738,23 @@ class _FriendHeroCard extends StatelessWidget {
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                             const SizedBox(height: 3),
-                            AnimatedMoneyText(
-                              summary.totalOwedMinor,
-                              currency: currency,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .headlineMedium
-                                  ?.copyWith(
-                                    fontWeight: FontWeight.w800,
-                                    color: isSettled
-                                        ? scheme.onSurface
-                                        : (summary.hasOverdue
-                                            ? PayBackColors.rose
-                                            : scheme.primary),
-                                  ),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: AnimatedMoneyText(
+                                summary.totalOwedMinor,
+                                currency: currency,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .headlineMedium
+                                    ?.copyWith(
+                                      fontWeight: FontWeight.w800,
+                                      color: isSettled
+                                          ? scheme.onSurface
+                                          : (summary.hasOverdue
+                                                ? PayBackColors.rose
+                                                : scheme.primary),
+                                    ),
+                              ),
                             ),
                           ],
                         ),
@@ -764,16 +782,16 @@ class _FriendHeroCard extends StatelessWidget {
                       child: _CompactStatTile(
                         icon: Icons.south_west_rounded,
                         iconColor: scheme.primary,
-                        label: 'Lifetime Paid',
+                        label: 'Paid',
                         valueWidget: AnimatedMoneyText(
                           summary.totalPaidLifetimeMinor,
                           currency: currency,
                           compactZeroDecimals: true,
-                          style:
-                              Theme.of(context).textTheme.titleSmall?.copyWith(
-                                    color: scheme.onSurface,
-                                    fontWeight: FontWeight.w700,
-                                  ),
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(
+                                color: scheme.onSurface,
+                                fontWeight: FontWeight.w700,
+                              ),
                         ),
                       ),
                     ),
@@ -782,16 +800,16 @@ class _FriendHeroCard extends StatelessWidget {
                       child: _CompactStatTile(
                         icon: Icons.bolt_rounded,
                         iconColor: PayBackColors.amber,
-                        label: 'Avg Payback',
+                        label: 'Avg. time',
                         valueWidget: Text(
                           avgLabel,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style:
-                              Theme.of(context).textTheme.titleSmall?.copyWith(
-                                    color: scheme.onSurface,
-                                    fontWeight: FontWeight.w700,
-                                  ),
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(
+                                color: scheme.onSurface,
+                                fontWeight: FontWeight.w700,
+                              ),
                         ),
                       ),
                     ),
@@ -800,17 +818,17 @@ class _FriendHeroCard extends StatelessWidget {
                       child: _CompactStatTile(
                         icon: Icons.receipt_long_outlined,
                         iconColor: PayBackColors.sky,
-                        label: 'Active Items',
+                        label: 'Unpaid',
                         valueWidget: Text(
                           '${summary.unpaidSharesCount}',
-                          style:
-                              Theme.of(context).textTheme.titleSmall?.copyWith(
-                                    color: scheme.onSurface,
-                                    fontWeight: FontWeight.w700,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(
+                                color: scheme.onSurface,
+                                fontWeight: FontWeight.w700,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
                         ),
                       ),
                     ),
@@ -846,9 +864,7 @@ class _CompactStatTile extends StatelessWidget {
       decoration: BoxDecoration(
         color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
         borderRadius: BorderRadius.circular(13),
-        border: Border.all(
-          color: scheme.outline.withValues(alpha: 0.55),
-        ),
+        border: Border.all(color: scheme.outline.withValues(alpha: 0.55)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -862,16 +878,14 @@ class _CompactStatTile extends StatelessWidget {
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
+                  style: Theme.of(context).textTheme.bodySmall
                       ?.copyWith(fontSize: 10.5, fontWeight: FontWeight.w600),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 4),
-          valueWidget,
+          FittedBox(fit: BoxFit.scaleDown, child: valueWidget),
         ],
       ),
     );
@@ -967,9 +981,8 @@ class _ReminderPreviewSheet extends StatelessWidget {
                 children: [
                   SelectableText(
                     message,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          height: 1.45,
-                        ),
+                    style: Theme.of(context).textTheme.bodyMedium
+                        ?.copyWith(height: 1.45),
                   ),
                   const SizedBox(height: 10),
                   Row(
@@ -981,13 +994,16 @@ class _ReminderPreviewSheet extends StatelessWidget {
                         color: scheme.primary,
                       ),
                       const SizedBox(width: 4),
-                      Text(
-                        'Formatted for chat apps',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              fontSize: 11,
-                              color: scheme.primary,
-                              fontWeight: FontWeight.w600,
-                            ),
+                      Flexible(
+                        child: Text(
+                          'Formatted for chat apps',
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                fontSize: 11,
+                                color: scheme.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
                       ),
                     ],
                   ),
@@ -998,8 +1014,10 @@ class _ReminderPreviewSheet extends StatelessWidget {
               const SizedBox(height: 12),
               Container(
                 width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
                 decoration: BoxDecoration(
                   color: scheme.surfaceContainerHighest.withValues(alpha: 0.7),
                   borderRadius: BorderRadius.circular(12),
@@ -1015,9 +1033,7 @@ class _ReminderPreviewSheet extends StatelessWidget {
                     Expanded(
                       child: Text(
                         'Add your BLIK or bank details in Settings to include them automatically.',
-                        style: Theme.of(context)
-                            .textTheme
-                            .bodySmall
+                        style: Theme.of(context).textTheme.bodySmall
                             ?.copyWith(fontSize: 12),
                       ),
                     ),
@@ -1103,9 +1119,7 @@ class _UnpaidShareCard extends StatelessWidget {
                           share.purchaseTitle ?? 'Shared purchase',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleMedium
+                          style: Theme.of(context).textTheme.titleMedium
                               ?.copyWith(fontWeight: FontWeight.w700),
                         ),
                         const SizedBox(height: 3),
@@ -1141,30 +1155,26 @@ class _UnpaidShareCard extends StatelessWidget {
                         MoneyText(
                           share.remainingMinor,
                           currency: currency,
-                          style:
-                              Theme.of(context).textTheme.titleMedium?.copyWith(
-                                    fontWeight: FontWeight.w800,
-                                    color: isOverdue
-                                        ? PayBackColors.rose
-                                        : scheme.primary,
-                                  ),
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(
+                                fontWeight: FontWeight.w800,
+                                color: isOverdue
+                                    ? PayBackColors.rose
+                                    : scheme.primary,
+                              ),
                         ),
                         if (share.isPartial)
                           Text(
                             '${MoneyFormatter.format(share.paidMinor, currency)} / ${MoneyFormatter.format(share.shareMinor, currency)}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodySmall
+                            style: Theme.of(context).textTheme.bodySmall
                                 ?.copyWith(fontSize: 11),
                           )
                         else
                           Text(
                             'remaining',
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodySmall
+                            style: Theme.of(context).textTheme.bodySmall
                                 ?.copyWith(fontSize: 11),
                           ),
                       ],
@@ -1250,11 +1260,7 @@ class _PaymentTimelineTile extends StatelessWidget {
                 color: scheme.primaryContainer.withValues(alpha: 0.7),
                 borderRadius: BorderRadius.circular(11),
               ),
-              child: Icon(
-                payment.method.icon,
-                color: scheme.primary,
-                size: 19,
-              ),
+              child: Icon(payment.method.icon, color: scheme.primary, size: 19),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -1271,9 +1277,9 @@ class _PaymentTimelineTile extends StatelessWidget {
                         currency: currency,
                         showSign: true,
                         style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                              color: scheme.primary,
-                              fontWeight: FontWeight.w800,
-                            ),
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
                       StatusBadge(
                         label: payment.method.label,
@@ -1286,9 +1292,8 @@ class _PaymentTimelineTile extends StatelessWidget {
                     payment.purchaseTitle ?? 'Shared purchase',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
+                    style: Theme.of(context).textTheme.bodyMedium
+                        ?.copyWith(fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(height: 2),
                   Text(
@@ -1299,9 +1304,8 @@ class _PaymentTimelineTile extends StatelessWidget {
                     const SizedBox(height: 4),
                     Text(
                       payment.note!,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            fontStyle: FontStyle.italic,
-                          ),
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(fontStyle: FontStyle.italic),
                     ),
                   ],
                 ],
@@ -1367,9 +1371,9 @@ class _SettledShareCard extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                            color: Theme.of(context).colorScheme.onSurface,
-                            fontWeight: FontWeight.w700,
-                          ),
+                        color: Theme.of(context).colorScheme.onSurface,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                     const SizedBox(height: 2),
                     Text(
@@ -1382,24 +1386,26 @@ class _SettledShareCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  MoneyText(
-                    share.shareMinor,
-                    currency: currency,
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          color: Theme.of(context).colorScheme.onSurface,
-                          fontWeight: FontWeight.w700,
-                        ),
-                  ),
-                  const SizedBox(height: 3),
-                  const StatusBadge(
-                    label: 'Settled',
-                    tone: BadgeTone.emerald,
-                    icon: Icons.check_rounded,
-                  ),
-                ],
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    MoneyText(
+                      share.shareMinor,
+                      currency: currency,
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurface,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    const StatusBadge(
+                      label: 'Settled',
+                      tone: BadgeTone.emerald,
+                      icon: Icons.check_rounded,
+                    ),
+                  ],
+                ),
               ),
             ],
           ),

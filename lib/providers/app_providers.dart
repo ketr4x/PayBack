@@ -40,7 +40,9 @@ final squadsProvider = StreamProvider<List<SquadWithMembers>>((ref) {
   return ref.watch(repositoryProvider).watchSquads();
 });
 
-final friendSummariesProvider = Provider<AsyncValue<List<FriendSummary>>>((ref) {
+final friendSummariesProvider = Provider<AsyncValue<List<FriendSummary>>>((
+  ref,
+) {
   final friendsAsync = ref.watch(friendsProvider);
   final purchasesAsync = ref.watch(purchasesProvider);
 
@@ -69,71 +71,40 @@ final friendSummariesProvider = Provider<AsyncValue<List<FriendSummary>>>((ref) 
   );
 });
 
-final purchaseByIdProvider =
-    Provider.family<AsyncValue<PurchaseDetail?>, String>((ref, purchaseId) {
-  final purchasesAsync = ref.watch(purchasesProvider);
-  return purchasesAsync.whenData(
-    (list) => list.where((p) => p.id == purchaseId).firstOrNull,
+final purchaseTotalsProvider = Provider<PurchaseTotals>((ref) {
+  return PurchaseTotals.fromPurchases(
+    ref.watch(purchasesProvider).value ?? const [],
   );
 });
 
-final friendDetailProvider =
-    Provider.family<AsyncValue<FriendDetailData?>, String>((ref, friendId) {
-  final friendsAsync = ref.watch(friendsProvider);
-  final purchasesAsync = ref.watch(purchasesProvider);
-
-  if (friendsAsync.isLoading || purchasesAsync.isLoading) {
-    if (friendsAsync.hasValue && purchasesAsync.hasValue) {
-      return AsyncData(
-        PaybackRepository.computeFriendDetail(
-          friendId,
-          friendsAsync.value!,
-          purchasesAsync.value!,
-        ),
+final purchaseByIdProvider = Provider.autoDispose
+    .family<AsyncValue<PurchaseDetail?>, String>((ref, purchaseId) {
+      final purchasesAsync = ref.watch(purchasesProvider);
+      return purchasesAsync.whenData(
+        (list) => list.where((p) => p.id == purchaseId).firstOrNull,
       );
-    }
-    return const AsyncLoading();
-  }
-  if (friendsAsync.hasError) {
-    return AsyncError(friendsAsync.error!, friendsAsync.stackTrace!);
-  }
-  if (purchasesAsync.hasError) {
-    return AsyncError(purchasesAsync.error!, purchasesAsync.stackTrace!);
-  }
-  return AsyncData(
-    PaybackRepository.computeFriendDetail(
-      friendId,
-      friendsAsync.value ?? const [],
-      purchasesAsync.value ?? const [],
-    ),
-  );
-});
+    });
 
-final insightsProvider = Provider<AsyncValue<InsightsData>>((ref) {
-  final friendsAsync = ref.watch(friendsProvider);
-  final purchasesAsync = ref.watch(purchasesProvider);
+final friendDetailProvider = Provider.autoDispose
+    .family<AsyncValue<FriendDetailData?>, String>((ref, friendId) {
+      final summaries = ref.watch(friendSummariesProvider);
+      final purchases = ref.watch(purchasesProvider);
+      return summaries.whenData((list) {
+        final summary = list.where((s) => s.friend.id == friendId).firstOrNull;
+        if (summary == null) return null;
+        return PaybackRepository.computeFriendDetail(
+          summary,
+          purchases.requireValue,
+        );
+      });
+    });
 
-  if (friendsAsync.isLoading || purchasesAsync.isLoading) {
-    if (friendsAsync.hasValue && purchasesAsync.hasValue) {
-      return AsyncData(
-        PaybackRepository.computeInsights(
-          friendsAsync.value!,
-          purchasesAsync.value!,
-        ),
-      );
-    }
-    return const AsyncLoading();
-  }
-  if (friendsAsync.hasError) {
-    return AsyncError(friendsAsync.error!, friendsAsync.stackTrace!);
-  }
-  if (purchasesAsync.hasError) {
-    return AsyncError(purchasesAsync.error!, purchasesAsync.stackTrace!);
-  }
-  return AsyncData(
-    PaybackRepository.computeInsights(
-      friendsAsync.value ?? const [],
-      purchasesAsync.value ?? const [],
-    ),
+final insightsProvider = Provider.autoDispose<AsyncValue<InsightsData>>((ref) {
+  final summaries = ref.watch(friendSummariesProvider);
+  final purchases = ref.watch(purchasesProvider);
+  final totals = ref.watch(purchaseTotalsProvider);
+  return summaries.whenData(
+    (list) =>
+        PaybackRepository.computeInsights(list, purchases.requireValue, totals),
   );
 });

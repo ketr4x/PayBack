@@ -299,6 +299,38 @@ class FriendPaybackStat {
   final int currentlyOwedMinor;
 }
 
+/// Shared by the dashboard and Insights. Skip chart and ranking work on Home.
+class PurchaseTotals {
+  const PurchaseTotals({
+    required this.fronted,
+    required this.owed,
+    required this.recovered,
+    required this.active,
+  });
+
+  final int fronted;
+  final int owed;
+  final int recovered;
+  final int active;
+
+  double get recoveryRate {
+    final expected = owed + recovered;
+    return expected == 0 ? 1 : recovered / expected;
+  }
+
+  factory PurchaseTotals.fromPurchases(List<PurchaseDetail> purchases) {
+    var fronted = 0, owed = 0, recovered = 0, active = 0;
+    for (final p in purchases) {
+      fronted += p.totalMinor;
+      final remaining = p.remainingMinor;
+      owed += remaining;
+      recovered += p.totalCollectedMinor;
+      if (remaining > 0) active++;
+    }
+    return PurchaseTotals(fronted: fronted, owed: owed, recovered: recovered, active: active);
+  }
+}
+
 class InsightsData {
   const InsightsData({
     required this.totalFrontedLifetimeMinor,

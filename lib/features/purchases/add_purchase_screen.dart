@@ -48,10 +48,7 @@ int? _parse(String raw) =>
     raw.trim().length > 15 ? null : MoneyFormatter.parseToMinorUnits(raw);
 
 class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
-  bool _ready = false,
-      _saving = false,
-      _includeSelf = true,
-      _splitChanged = false;
+  bool _ready = false, _saving = false, _includeSelf = true, _dirty = false;
   String _title = '', _amount = '', _location = '', _notes = '';
   PurchaseCategory _category = PurchaseCategory.other;
   DateTime _date = DateTime.now();
@@ -59,6 +56,8 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
   SplitMode _mode = SplitMode.equal;
   final _selected = <String>{};
   final _weights = <String, double>{};
+  double _initialSelfWeight = 1;
+  late Map<String, int> _paid;
   final _exact = <String, String>{};
   final _items = <_Line>[];
   int _revision = 0;
@@ -70,6 +69,8 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
     ..._selected,
   ];
   int get _total => _parse(_amount) ?? 0;
+  bool get _exactComplete =>
+      _people.every((id) => _parse(_exact[id] ?? '') != null);
   int get _receiptTotal =>
       _items.fold<int>(0, (sum, line) => sum + line.input.amountMinor);
   String _money(int n) => MoneyFormatter.format(n, _currency);
@@ -80,7 +81,7 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
   double _weight(String id) => _weights[id] ?? 1;
   String _name(String id) => _names[id] ?? 'Unknown friend';
   void _change(VoidCallback update) => setState(() {
-    _splitChanged = true;
+    _dirty = true;
     update();
   });
 
@@ -128,6 +129,7 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
             .round();
         _weights[kSelfParticipantId] = units < 1 ? 0.5 : units / 2;
       }
+      _initialSelfWeight = _weight(kSelfParticipantId);
     }
     for (final item in p.items) {
       _items.add(
@@ -142,9 +144,24 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
     includeSelf: _includeSelf,
   );
 
+  bool _matchesSavedSplit(PurchaseDetail original) {
+    if (original.splitMode != _mode ||
+        _total != original.totalMinor ||
+        _includeSelf != original.includeSelf ||
+        _selected.length != original.shares.length ||
+        !original.shares.every((s) => _selected.contains(s.friend.id))) {
+      return false;
+    }
+    if (_mode == SplitMode.equal) return true;
+    return _mode == SplitMode.shares &&
+        (!_includeSelf || _weight(kSelfParticipantId) == _initialSelfWeight) &&
+        original.shares.every((s) => _weight(s.friend.id) == (s.weight ?? 1));
+  }
+
   SplitCalculationResult _calculate(PurchaseDetail? original) {
-    // Keep the original remainder cents even if the repository sorted friends by name.
-    if (original != null && !_splitChanged) {
+    // The repository sorts by name, which can change who gets a remainder
+    // cent. Keep the saved allocations even after a change is reverted.
+    if (original != null && _matchesSavedSplit(original)) {
       return SplitCalculationResult(
         totalMinor: original.totalMinor,
         myShareMinor: original.myShareMinor,
@@ -177,19 +194,40 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
   }
 
   String? _error(SplitCalculationResult result, PurchaseDetail? original) {
+    if (!_itemized && _amount.trim().isEmpty && _title.trim().isEmpty) {
+      return 'Enter the total and give your purchase a title.';
+    }
     if (_title.trim().isEmpty) return 'Enter a purchase title.';
     if (!_itemized && _total <= 0) {
       return 'Enter a valid total greater than zero.';
     }
-    if (_selected.isEmpty) return 'Select at least one friend.';
-    if (_mode == SplitMode.exact &&
-        _people.any((id) => _parse(_exact[id] ?? '') == null)) {
+    if (_selected.isEmpty) {
+      return _names.length == 1
+          ? 'Add a friend to split this purchase.'
+          : 'Select at least one friend.';
+    }
+    if (_due != null && _due!.isBefore(DateUtils.dateOnly(_date))) {
+      return 'Choose a due date on or after the purchase date.';
+    }
+    if (_mode == SplitMode.exact && !_exactComplete) {
       return 'Enter each amount, including zero shares.';
     }
     if (_itemized && _items.any((i) => i.name.trim().isEmpty)) {
       return 'Name each receipt item.';
     }
-    if (!result.isValid) return result.errorMessage ?? 'Check your split.';
+    if (_itemized && _receiptTotal ~/ 100 > MoneyFormatter.kMaxMajorUnits) {
+      return 'The receipt total is too large.';
+    }
+    if (!result.isValid) {
+      if (_mode == SplitMode.exact) {
+        final difference =
+            _total - result.totalFriendsOwedMinor - result.myShareMinor;
+        return difference > 0
+            ? 'Assign the remaining ${_money(difference)}.'
+            : 'Reduce the shares by ${_money(-difference)}.';
+      }
+      return result.errorMessage ?? 'Check your split.';
+    }
     if (_itemized) {
       for (final id in _selected) {
         if (!result.friendSharesMinor.containsKey(id)) {
@@ -200,11 +238,41 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
     if (original != null) {
       for (final s in original.shares) {
         if (s.paidMinor > (result.friendSharesMinor[s.friend.id] ?? 0)) {
-          return '${s.friend.name} already paid ${_money(s.paidMinor)}. Adjust the payment first.';
+          return '${s.friend.name} already paid ${_money(s.paidMinor)}. Increase their share or adjust the payment.';
         }
       }
     }
     return null;
+  }
+
+  Future<void> _confirmDiscard() async {
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Discard changes?'),
+        content: const Text('Your changes to this purchase will be lost.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Keep editing'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(ctx).colorScheme.error,
+            ),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    if (discard == true && mounted) {
+      if (context.canPop()) {
+        context.pop();
+      } else {
+        context.go('/purchases');
+      }
+    }
   }
 
   Future<void> _save(SplitCalculationResult result) async {
@@ -288,14 +356,18 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
   }
 
   Future<void> _pickDate(bool due) async {
+    final first = due ? DateUtils.dateOnly(_date) : DateTime(1900);
+    final preferred = due ? (_due ?? _date) : _date;
+    final initial = preferred.isBefore(first) ? first : preferred;
     final date = await showDatePicker(
       context: context,
-      initialDate: due ? (_due ?? _date) : _date,
-      firstDate: DateTime(1900),
-      lastDate: DateTime(2200),
+      initialDate: initial,
+      firstDate: first,
+      lastDate: initial.isAfter(DateTime(2200)) ? initial : DateTime(2200),
+      helpText: due ? 'Select due date' : 'Select purchase date',
     );
     if (date == null || !mounted) return;
-    setState(() {
+    _change(() {
       if (due) {
         _due = date;
       } else {
@@ -340,19 +412,32 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
       kSelfParticipantId: 'Me',
       for (final f in friends.value!) f.id: f.name,
     };
+    _paid = {
+      if (original != null)
+        for (final s in original.shares)
+          if (s.paidMinor > 0) s.friend.id: s.paidMinor,
+    };
     if (!_ready) _initialize(original, squads.value!);
     final result = _calculate(original);
     final error = _error(result, original);
-    final theme = Theme.of(context);
-    return Scaffold(
-      appBar: appBar,
-      body: SafeArea(
-        child: AdaptivePageBody(
-          maxWidth: 720,
-          child: Column(
-            children: [
-              Expanded(
-                child: SingleChildScrollView(
+    final paid = original?.totalCollectedMinor ?? 0;
+    return PopScope(
+      canPop: !_dirty && !_saving,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !_saving) _confirmDiscard();
+      },
+      child: Scaffold(
+        appBar: appBar,
+        body: SafeArea(
+          child: AdaptivePageBody(
+            maxWidth: 720,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                // Let the save action scroll with the fields when the keyboard
+                // leaves too little room for a pinned summary in landscape.
+                final pinFooter = constraints.maxHeight >= 260;
+                final footer = _footer(result, error, paid);
+                final form = SingleChildScrollView(
                   keyboardDismissBehavior:
                       ScrollViewKeyboardDismissBehavior.onDrag,
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
@@ -361,11 +446,6 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
                     spacing: 16,
                     children: [
                       _amountCard(),
-                      _section(
-                        Icons.receipt_long_outlined,
-                        'Details',
-                        _basics(),
-                      ),
                       _section(
                         Icons.people_outline_rounded,
                         'Participants',
@@ -376,45 +456,78 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
                         'Split Breakdown',
                         _split(result),
                       ),
+                      _section(
+                        Icons.receipt_long_outlined,
+                        'Details',
+                        _basics(),
+                      ),
+                      if (!pinFooter) footer,
                     ],
                   ),
-                ),
-              ),
-              Material(
-                color: theme.colorScheme.surface,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: 8,
-                    children: [
-                      Text(
-                        'Friends owe: ${_money(result.totalFriendsOwedMinor)} · Your share: ${_money(result.myShareMinor)}',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.titleSmall,
-                      ),
-                      if (error != null)
-                        Text(
-                          error,
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.error,
-                          ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      FilledButton(
-                        onPressed: _saving || error != null
-                            ? null
-                            : () => _save(result),
-                        child: Text(_saving ? 'Saving…' : 'Save'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
+                );
+                return Column(
+                  children: [
+                    Expanded(child: form),
+                    if (pinFooter) footer,
+                  ],
+                );
+              },
+            ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _footer(SplitCalculationResult result, String? error, int paid) {
+    final theme = Theme.of(context);
+    final compact = MediaQuery.viewInsetsOf(context).bottom > 0;
+    Widget balance(String label, int amount) => Expanded(
+      child: Column(
+        children: [
+          Text(label, style: theme.textTheme.bodySmall),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: MoneyText(
+              amount,
+              currency: _currency,
+              style: theme.textTheme.titleMedium,
+            ),
+          ),
+        ],
+      ),
+    );
+    return Material(
+      color: theme.colorScheme.surface,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 8,
+          children: [
+            if (error != null)
+              Text(
+                error,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium,
+                maxLines: compact ? 2 : 3,
+                overflow: TextOverflow.ellipsis,
+              )
+            else if (!compact)
+              Row(
+                children: [
+                  balance(
+                    paid > 0 ? 'Still owed' : 'Friends owe',
+                    result.totalFriendsOwedMinor - paid,
+                  ),
+                  balance('Your share', result.myShareMinor),
+                ],
+              ),
+            FilledButton(
+              onPressed: _saving || error != null ? null : () => _save(result),
+              child: Text(_saving ? 'Saving…' : 'Save'),
+            ),
+          ],
         ),
       ),
     );
@@ -522,6 +635,7 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
                 key: const ValueKey('purchaseAmount'),
                 initialValue: _amount,
                 onChanged: (v) => _change(() => _amount = v),
+                textInputAction: TextInputAction.next,
                 keyboardType: const TextInputType.numberWithOptions(
                   decimal: true,
                 ),
@@ -555,7 +669,7 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
             _field(
               'Title',
               _title,
-              (v) => setState(() => _title = v),
+              (v) => _change(() => _title = v),
               key: const ValueKey('purchaseTitle'),
             ),
           ],
@@ -565,15 +679,20 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
   }
 
   List<Widget> _basics() => [
-    _horizontal([
-      for (final c in PurchaseCategory.values)
-        ChoiceChip(
-          avatar: Icon(c.icon, color: c.color, size: 18),
-          label: Text(c.label),
-          selected: c == _category,
-          onSelected: (_) => setState(() => _category = c),
-        ),
-    ]),
+    Wrap(
+      spacing: 6,
+      children: [
+        for (final c in PurchaseCategory.values)
+          ChoiceChip(
+            avatar: Icon(c.icon, color: c.color, size: 18),
+            label: Text(c.label),
+            selected: c == _category,
+            onSelected: (selected) {
+              if (selected) _change(() => _category = c);
+            },
+          ),
+      ],
+    ),
     Wrap(
       spacing: 6,
       crossAxisAlignment: WrapCrossAlignment.center,
@@ -595,13 +714,22 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
         if (_due != null)
           IconButton(
             tooltip: 'Clear due date',
-            onPressed: () => setState(() => _due = null),
+            onPressed: () => _change(() => _due = null),
             icon: const Icon(Icons.close),
           ),
       ],
     ),
-    _field('Location (optional)', _location, (v) => _location = v),
-    _field('Notes (optional)', _notes, (v) => _notes = v, lines: 2),
+    _field(
+      'Location (optional)',
+      _location,
+      (v) => _change(() => _location = v),
+    ),
+    _field(
+      'Notes (optional)',
+      _notes,
+      (v) => _change(() => _notes = v),
+      lines: 2,
+    ),
   ];
 
   void _remove(String id) {
@@ -615,15 +743,16 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
     List<Friend> friends,
     List<SquadWithMembers> squads,
   ) => [
-    SwitchListTile(
-      contentPadding: EdgeInsets.zero,
-      title: const Text('Include myself in split'),
-      value: _includeSelf,
-      onChanged: (v) => _select(() {
-        _includeSelf = v;
-        if (!v) _remove(kSelfParticipantId);
-      }),
-    ),
+    if (friends.isEmpty) ...[
+      const Text(
+        'Add your first friend here. They’ll be selected for this purchase.',
+      ),
+      OutlinedButton.icon(
+        onPressed: _addFriend,
+        icon: const Icon(Icons.person_add_alt_1_outlined),
+        label: const Text('Add Friend'),
+      ),
+    ],
     if (squads.isNotEmpty) ...[
       const Text('Add a squad'),
       _horizontal([
@@ -635,28 +764,46 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
           ),
       ]),
     ],
-    Text('Friends · ${_selected.length} selected'),
-    Wrap(
-      spacing: 6,
-      children: [
-        for (final f in friends)
-          FilterChip(
-            label: Text(f.name),
-            selected: _selected.contains(f.id),
-            onSelected: (v) => _select(() {
-              if (v) {
-                _selected.add(f.id);
-              } else {
-                _remove(f.id);
-              }
-            }),
+    if (friends.isNotEmpty) ...[
+      Text('Friends · ${_selected.length} selected'),
+      Wrap(
+        spacing: 6,
+        children: [
+          for (final f in friends)
+            FilterChip(
+              label: Text(f.name),
+              selected: _selected.contains(f.id),
+              onSelected: _paid.containsKey(f.id)
+                  ? null
+                  : (v) => _select(() {
+                      if (v) {
+                        _selected.add(f.id);
+                      } else {
+                        _remove(f.id);
+                      }
+                    }),
+            ),
+          ActionChip(
+            avatar: const Icon(Icons.add, size: 18),
+            label: const Text('Add Friend'),
+            onPressed: _addFriend,
           ),
-        ActionChip(
-          avatar: const Icon(Icons.add, size: 18),
-          label: const Text('Add Friend'),
-          onPressed: _addFriend,
+        ],
+      ),
+      if (_paid.isNotEmpty)
+        Text(
+          'Friends with payments stay in this split. Remove their payments first to exclude them.',
+          style: Theme.of(context).textTheme.bodySmall,
         ),
-      ],
+    ],
+    SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      title: const Text('Include myself in split'),
+      value: _includeSelf,
+      onChanged: (v) => _select(() {
+        _includeSelf = v;
+        if (!v) _remove(kSelfParticipantId);
+      }),
     ),
   ];
 
@@ -674,34 +821,39 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
   int _portion(SplitCalculationResult r, String id) =>
       id == kSelfParticipantId ? r.myShareMinor : r.friendSharesMinor[id] ?? 0;
 
+  void _changeMode(SplitMode mode) {
+    if (mode == _mode) return;
+    _select(() {
+      if (_itemized && _receiptTotal > 0) _amount = _input(_receiptTotal);
+      _mode = mode;
+      if (_itemized && _items.isEmpty) {
+        _items.add(_Line('', '', _people.toSet()));
+      }
+    });
+  }
+
   List<Widget> _split(SplitCalculationResult r) {
     final people = _people;
     final diff = _total - r.totalFriendsOwedMinor - r.myShareMinor;
     return [
-      SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: SegmentedButton<SplitMode>(
-          showSelectedIcon: false,
-          style: SegmentedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            minimumSize: const Size(56, 44),
-          ),
-          segments: [
-            for (final mode in SplitMode.values)
-              ButtonSegment(value: mode, label: Text(mode.label)),
-          ],
-          selected: {_mode},
-          onSelectionChanged: (v) => _select(() {
-            if (_itemized && _receiptTotal > 0) {
-              _amount = _input(_receiptTotal);
-            }
-            _mode = v.single;
-            if (_itemized && _items.isEmpty) {
-              _items.add(_Line('', '', people.toSet()));
-            }
-          }),
-        ),
+      Wrap(
+        spacing: 6,
+        children: [
+          for (final mode in SplitMode.values)
+            ChoiceChip(
+              showCheckmark: false,
+              selected: mode == _mode,
+              label: Text(mode.label),
+              onSelected: (_) => _changeMode(mode),
+            ),
+        ],
       ),
+      if (_mode == SplitMode.shares)
+        const Text(
+          'Use more shares for someone who bought more. Each step adds or removes half a share.',
+        ),
+      if (_itemized)
+        const Text('Enter each item’s full price, then choose who shared it.'),
       if (_mode == SplitMode.exact) ...[
         Wrap(
           alignment: WrapAlignment.spaceBetween,
@@ -711,17 +863,24 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
               onPressed: _equal().isValid ? _fill : null,
               child: const Text('Split equally'),
             ),
-            StatusBadge(
-              label: diff == 0
-                  ? 'Balanced'
-                  : '${_money(diff.abs())} ${diff > 0 ? 'remaining' : 'over'}',
-              tone: diff == 0 ? BadgeTone.emerald : BadgeTone.amber,
-            ),
+            if (_total > 0 && _selected.isNotEmpty)
+              StatusBadge(
+                label: diff == 0
+                    ? _exactComplete
+                          ? 'Balanced'
+                          : 'Incomplete'
+                    : '${_money(diff.abs())} ${diff > 0 ? 'remaining' : 'over'}',
+                tone: r.isValid && _exactComplete
+                    ? BadgeTone.emerald
+                    : BadgeTone.amber,
+              ),
           ],
         ),
         for (final id in people)
           _field(
-            _name(id),
+            _paid.containsKey(id)
+                ? '${_name(id)} · paid ${_money(_paid[id]!)}'
+                : _name(id),
             _exact[id] ?? '',
             (v) => _change(() => _exact[id] = v),
             money: true,
@@ -741,7 +900,7 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
           style: Theme.of(context).textTheme.titleMedium,
         ),
       ],
-      if (_mode != SplitMode.exact)
+      if (_mode != SplitMode.exact && _selected.isNotEmpty)
         for (final id in people)
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -768,6 +927,11 @@ class _AddPurchaseScreenState extends ConsumerState<AddPurchaseScreen> {
                   ),
                 ],
               ),
+              if (_paid[id] case final paid?)
+                Text(
+                  'Paid ${_money(paid)}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               if (_mode == SplitMode.shares)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,

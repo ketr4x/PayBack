@@ -20,7 +20,10 @@ class MoneyFormatter {
     final major = absVal ~/ 100;
     final minor = absVal % 100;
 
-    final majorStr = _insertThousands(major.toString(), currency.thousandsSeparator);
+    final majorStr = _insertThousands(
+      major.toString(),
+      currency.thousandsSeparator,
+    );
     final numberPart = (compactZeroDecimals && minor == 0)
         ? majorStr
         : '$majorStr${currency.decimalSeparator}${minor.toString().padLeft(2, '0')}';
@@ -39,29 +42,29 @@ class MoneyFormatter {
     return '$major$decimalSeparator${minor.toString().padLeft(2, '0')}';
   }
 
-  /// Parses user-entered currency strings like "42.50", "42,5", "1 200,99", "42"
-  /// into integer minor units (e.g., 4250). Returns null if invalid, negative,
-  /// or exceeding [kMaxMajorUnits].
-  static int? parseToMinorUnits(String raw) {
-    final cleaned = raw
-        .trim()
-        .replaceAll(' ', '')
-        .replaceAll('\u00A0', '')
-        .replaceAll(',', '.');
-    if (cleaned.isEmpty) return null;
-    final match = RegExp(r'^\d+(\.\d{0,2})?$').firstMatch(cleaned);
-    if (match == null) return null;
+  /// Accepts either decimal separator and optional space-separated thousands.
+  /// Only combined repayments can exceed the limit for a single purchase.
+  static int? parseToMinorUnits(
+    String raw, {
+    int maxMinorUnits = kMaxMajorUnits * 100 + 99,
+  }) {
+    final cleaned = raw.trim().replaceAll(',', '.');
     final parts = cleaned.split('.');
-    final majorDigits = parts[0].replaceFirst(RegExp(r'^0+(?=\d)'), '');
-    if (majorDigits.length > 9) return null;
-    final major = int.tryParse(majorDigits);
-    if (major == null || major > kMaxMajorUnits) return null;
-    var minor = 0;
-    if (parts.length == 2 && parts[1].isNotEmpty) {
-      final padded = parts[1].padRight(2, '0');
-      minor = int.tryParse(padded) ?? 0;
+    if (parts.length > 2) return null;
+    final whole = parts.first;
+    final cents = parts.length == 2 ? parts.last : '';
+    if (whole.isEmpty && cents.isEmpty) return null;
+    if (!RegExp(r'^\d{0,2}$').hasMatch(cents)) return null;
+
+    // Reject typos like "1 2" or "1.2 3" instead of silently joining digits.
+    if (whole.isNotEmpty &&
+        !RegExp(r'^(?:\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+)$')
+            .hasMatch(whole)) {
+      return null;
     }
-    return major * 100 + minor;
+    final digits = whole.replaceAll(RegExp(r'[ \u00a0\u202f]'), '');
+    final minor = int.tryParse('$digits${cents.padRight(2, '0')}');
+    return minor != null && minor <= maxMinorUnits ? minor : null;
   }
 
   static String _insertThousands(String digits, String sep) {

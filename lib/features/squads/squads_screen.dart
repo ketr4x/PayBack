@@ -56,7 +56,7 @@ class SquadsScreen extends ConsumerWidget {
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !context.mounted) return;
     await ref.read(repositoryProvider).deleteSquad(item.squad.id);
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -85,7 +85,7 @@ class SquadsScreen extends ConsumerWidget {
       appBar: AppBar(
         title: const Text('Squads'),
       ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: squadsAsync.value?.isNotEmpty != true ? null : FloatingActionButton.extended(
         onPressed: () {
           HapticFeedback.lightImpact();
           _showSquadFormSheet(context, ref);
@@ -105,17 +105,17 @@ class SquadsScreen extends ConsumerWidget {
           ),
           data: (squads) {
             if (squads.isEmpty) {
-              return EmptyState(
+              return Center(child: SingleChildScrollView(child: EmptyState(
                 icon: Icons.groups_rounded,
                 title: 'No squads yet',
                 subtitle:
-                    'Save your go-to groups like Cinema Crew or Weekend Squad so you can pre-fill participants in one tap.',
+                    'Save friends you often split bills with. Choose a squad to add everyone to a purchase in one tap.',
                 actionLabel: 'New Squad',
                 onAction: () {
                   HapticFeedback.lightImpact();
                   _showSquadFormSheet(context, ref);
                 },
-              );
+              )));
             }
 
             return ListView.separated(
@@ -460,7 +460,7 @@ class _SquadFormSheetBodyState extends ConsumerState<_SquadFormSheetBody> {
 
   Future<void> _quickAddFriend() async {
     final result = await showFriendFormSheet(context);
-    if (result == null) return;
+    if (result == null || !mounted) return;
     final newId = await ref.read(repositoryProvider).createFriend(
           name: result.name,
           handle: result.handle,
@@ -577,7 +577,7 @@ class _SquadFormSheetBodyState extends ConsumerState<_SquadFormSheetBody> {
                     textCapitalization: TextCapitalization.words,
                     decoration: InputDecoration(
                       labelText: 'Squad name *',
-                      hintText: 'e.g. Cinema Crew',
+                      hintText: 'e.g. Book club',
                       errorText: _nameError,
                     ),
                     onChanged: (_) {

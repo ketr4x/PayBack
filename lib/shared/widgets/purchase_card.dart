@@ -31,6 +31,7 @@ class PurchaseCard extends StatelessWidget {
     final isSettled = purchase.isFullySettled;
     final isOverdue = purchase.isOverdue;
 
+    final text = Theme.of(context).textTheme;
     final badge = isSettled
         ? const StatusBadge(
             label: 'Settled',
@@ -38,21 +39,18 @@ class PurchaseCard extends StatelessWidget {
             icon: Icons.check_rounded,
           )
         : isOverdue
-            ? const StatusBadge(
-                label: 'Overdue',
-                tone: BadgeTone.rose,
-                icon: Icons.schedule_rounded,
-              )
-            : purchase.status == PurchaseStatus.partial
-                ? StatusBadge(
-                    label:
-                        '${purchase.settledFriendCount}/${purchase.totalFriendCount} paid',
-                    tone: BadgeTone.sky,
-                  )
-                : StatusBadge(
-                    label: '0/${purchase.totalFriendCount} paid',
-                    tone: BadgeTone.amber,
-                  );
+        ? const StatusBadge(
+            label: 'Overdue',
+            tone: BadgeTone.rose,
+            icon: Icons.schedule_rounded,
+          )
+        : StatusBadge(
+            label:
+                '${purchase.settledFriendCount}/${purchase.totalFriendCount} paid',
+            tone: purchase.status == PurchaseStatus.partial
+                ? BadgeTone.sky
+                : BadgeTone.amber,
+          );
 
     return Card(
       clipBehavior: Clip.antiAlias,
@@ -61,142 +59,106 @@ class PurchaseCard extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 12,
             children: [
               Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 12,
                 children: [
                   Container(
-                    width: 46,
-                    height: 46,
+                    width: 42,
+                    height: 42,
                     decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [
-                          cat.color.withValues(alpha: 0.20),
-                          cat.color.withValues(alpha: 0.10),
-                        ],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
+                      color: cat.color.withValues(alpha: .13),
                       borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: cat.color.withValues(alpha: 0.24),
-                      ),
                     ),
                     child: Icon(cat.icon, color: cat.color, size: 22),
                   ),
-                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
                           purchase.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          [
+                            DateHelpers.relativeDayLabel(purchase.purchaseDate),
+                            if (purchase.splitMode != SplitMode.equal)
+                              purchase.splitMode.label,
+                            ?purchase.location,
+                          ].join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style:
-                              Theme.of(context).textTheme.titleMedium?.copyWith(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                        ),
-                        const SizedBox(height: 3),
-                        Row(
-                          children: [
-                            Flexible(
-                              child: Text(
-                                '${DateHelpers.relativeDayLabel(purchase.purchaseDate)}'
-                                '${purchase.location != null ? ' · ${purchase.location}' : ''}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                            ),
-                            if (purchase.splitMode != SplitMode.equal) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: scheme.surfaceContainerHighest,
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  purchase.splitMode.label,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .bodySmall
-                                      ?.copyWith(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                ),
-                              ),
-                            ],
-                          ],
+                          style: text.bodySmall,
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      MoneyText(
-                        isSettled ? purchase.totalMinor : purchase.remainingMinor,
-                        currency: currency,
-                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w800,
-                              color: isSettled
-                                  ? scheme.onSurface
-                                  : (isOverdue
-                                      ? PayBackColors.rose
-                                      : scheme.primary),
-                            ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        isSettled ? 'total' : 'left to collect',
-                        style: Theme.of(context)
-                            .textTheme
-                            .bodySmall
-                            ?.copyWith(fontSize: 11),
-                      ),
-                    ],
-                  ),
                 ],
               ),
-              const SizedBox(height: 14),
               CollectionProgressBar(
                 progress: purchase.collectionProgress,
                 isOverdue: isOverdue,
               ),
-              const SizedBox(height: 12),
-              Row(
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                runSpacing: 8,
+                spacing: 8,
                 children: [
-                  _OverlappingAvatars(
-                    shares: purchase.shares,
-                    cutoutColor: cardColor,
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      _OverlappingAvatars(
+                        shares: purchase.shares,
+                        cutoutColor: cardColor,
+                      ),
+                      badge,
+                    ],
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      purchase.totalOwedByFriendsMinor > 0
-                          ? _collectedSummary(purchase, currency)
-                          : 'No friends assigned',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            fontSize: 12,
-                            fontFeatures: const [FontFeature.tabularFigures()],
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        MoneyText(
+                          isSettled
+                              ? purchase.totalMinor
+                              : purchase.remainingMinor,
+                          currency: currency,
+                          style: text.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w800,
+                            color: isSettled
+                                ? scheme.onSurface
+                                : isOverdue
+                                ? PayBackColors.rose
+                                : scheme.primary,
                           ),
+                        ),
+                        Text(
+                          isSettled ? 'total' : 'left to collect',
+                          style: text.bodySmall,
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  badge,
                 ],
               ),
+              if (purchase.totalOwedByFriendsMinor > 0)
+                Text(
+                  _collectedSummary(purchase, currency),
+                  style: text.bodySmall?.copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
             ],
           ),
         ),
@@ -220,10 +182,7 @@ class PurchaseCard extends StatelessWidget {
 }
 
 class _OverlappingAvatars extends StatelessWidget {
-  const _OverlappingAvatars({
-    required this.shares,
-    required this.cutoutColor,
-  });
+  const _OverlappingAvatars({required this.shares, required this.cutoutColor});
 
   final List<ShareDetail> shares;
   final Color cutoutColor;
@@ -237,9 +196,8 @@ class _OverlappingAvatars extends StatelessWidget {
     const radius = 12.0;
     const outerSize = radius * 2 + 3.6;
     const overlap = 18.0;
-    final totalWidth = (visible.length - 1) * overlap +
-        outerSize +
-        (extra > 0 ? overlap : 0);
+    final totalWidth =
+        (visible.length - 1) * overlap + outerSize + (extra > 0 ? overlap : 0);
 
     return SizedBox(
       width: totalWidth,

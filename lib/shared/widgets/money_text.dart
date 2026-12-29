@@ -26,16 +26,20 @@ class MoneyText extends StatelessWidget {
     final effectiveStyle = (style ?? Theme.of(context).textTheme.bodyMedium)
         ?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
 
-    return Text(
-      MoneyFormatter.format(
-        minorUnits,
-        currency,
-        showSign: showSign,
-        compactZeroDecimals: compactZeroDecimals,
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: AlignmentDirectional.centerStart,
+      child: Text(
+        MoneyFormatter.format(
+          minorUnits,
+          currency,
+          showSign: showSign,
+          compactZeroDecimals: compactZeroDecimals,
+        ),
+        style: effectiveStyle,
+        maxLines: maxLines,
+        overflow: TextOverflow.ellipsis,
       ),
-      style: effectiveStyle,
-      maxLines: maxLines,
-      overflow: TextOverflow.ellipsis,
     );
   }
 }

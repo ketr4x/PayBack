@@ -8,12 +8,10 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../app/theme.dart';
 import '../../core/constants/currencies.dart';
-import '../../core/utils/reminder_formatter.dart';
 import '../../data/models/domain_models.dart';
 import '../../providers/app_providers.dart';
 import '../../shared/widgets/adaptive_body.dart';
-import '../../shared/widgets/payback_logo.dart';
-import '../../shared/widgets/section_header.dart';
+import 'theme_picker.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -23,26 +21,113 @@ class SettingsScreen extends ConsumerStatefulWidget {
 }
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
-  final TextEditingController _paymentDetailsCtrl = TextEditingController();
-  bool _paymentDetailsInitialized = false;
   bool _busy = false;
 
-  @override
-  void dispose() {
-    _paymentDetailsCtrl.dispose();
-    super.dispose();
+  Future<void> _update({
+    ThemeMode? theme,
+    bool? includeSelf,
+    String? details,
+    String? currency,
+  }) async {
+    HapticFeedback.selectionClick();
+    try {
+      await ref
+          .read(repositoryProvider)
+          .updateSettings(
+            themeMode: theme,
+            defaultIncludeSelf: includeSelf,
+            paymentDetails: details,
+            currencyCode: currency,
+          );
+    } catch (_) {
+      if (mounted) _showError('Couldn’t save your changes. Please try again.');
+    }
   }
 
-  Future<void> _savePaymentDetails() async {
-    HapticFeedback.mediumImpact();
-    await ref.read(repositoryProvider).updateSettings(
-          paymentDetails: _paymentDetailsCtrl.text.trim(),
-        );
-    if (!mounted) return;
-    FocusScope.of(context).unfocus();
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Payment details saved for chat reminders.')),
-    );
+  Future<void> _chooseCurrency(CurrencyConfig current) async {
+    final code = await _sheet<String>(context, 'Display currency', [
+      for (final c in CurrencyConfig.presets)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: SizedBox(
+            width: 44,
+            child: Center(
+              child: Text(
+                c.symbol,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+          ),
+          title: Text(c.name),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 10,
+            children: [
+              Text(c.code),
+              Icon(
+                c == current
+                    ? Icons.check_circle_rounded
+                    : Icons.circle_outlined,
+                color: c == current
+                    ? Theme.of(context).colorScheme.primary
+                    : Theme.of(context).colorScheme.outline,
+              ),
+            ],
+          ),
+          selected: c == current,
+          onTap: () => Navigator.pop(context, c.code),
+        ),
+      const SizedBox(height: 8),
+      Text(
+        'This changes how amounts look. It doesn’t convert currencies.',
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+    ]);
+    if (code != null && mounted) await _selectCurrency(code, current.code);
+  }
+
+  Future<void> _editDetails(String current) async {
+    final result = await _sheet<String>(context, 'Payment details', [
+      Text(
+        'These details appear at the end of reminders you copy or share.',
+        style: Theme.of(context).textTheme.bodyMedium,
+      ),
+      const SizedBox(height: 18),
+      _PaymentEditor(initial: current),
+    ]);
+    if (!mounted || result == null || result == current) return;
+    await _update(details: result);
+  }
+
+  Future<void> _exportOptions() async {
+    final action = await _sheet<_Export>(context, 'Export backup', [
+      Text(
+        'The backup includes contacts and payment details. Keep it private.',
+        style: Theme.of(context).textTheme.bodyMedium,
+      ),
+      const SizedBox(height: 12),
+      _SettingsTile(
+        icon: Icons.ios_share_rounded,
+        title: 'Share JSON file',
+        onTap: () => Navigator.pop(context, _Export.share),
+      ),
+      _SettingsTile(
+        icon: Icons.copy_rounded,
+        title: 'Copy JSON to clipboard',
+        onTap: () => Navigator.pop(context, _Export.copy),
+      ),
+    ]);
+    if (!mounted || action == null) return;
+    if (action == _Export.share) {
+      await _exportBackupShareFile();
+    } else {
+      await _exportBackupCopy();
+    }
+  }
+
+  void _showError(String message) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _exportBackupCopy() async {
@@ -53,10 +138,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       await Clipboard.setData(ClipboardData(text: json));
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Full JSON backup copied to clipboard.'),
-        ),
+        const SnackBar(content: Text('Full JSON backup copied to clipboard.')),
       );
+    } catch (_) {
+      if (mounted) {
+        _showError('Couldn’t copy the backup. Try sharing the file instead.');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -82,11 +169,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           text: 'PayBack JSON backup',
         ),
       );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not share backup file: $e')),
-      );
+    } catch (_) {
+      if (mounted) _showError('Couldn’t share the backup. Please try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -101,17 +185,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     setState(() => _busy = true);
     try {
-      await ref.read(repositoryProvider).importBackupJson(raw.trim());
-      _paymentDetailsInitialized = false;
+      final repo = ref.read(repositoryProvider);
+      await repo.importBackupJson(raw.trim());
       if (!mounted) return;
       HapticFeedback.mediumImpact();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Backup restored successfully!')),
       );
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Import failed: $e')),
+        const SnackBar(
+          content: Text(
+            'Couldn’t restore this backup. Check that you pasted the full PayBack JSON file.',
+          ),
+        ),
       );
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -120,16 +208,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Future<void> _selectCurrency(String code, String currentCode) async {
     if (code == currentCode) return;
-    HapticFeedback.selectionClick();
-    final hasPurchases =
-        (ref.read(purchasesProvider).value ?? const []).isNotEmpty;
+    final hasPurchases = ref.read(purchasesProvider).value?.isNotEmpty ?? true;
     if (hasPurchases) {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: Text('Switch display currency to $code?'),
           content: const Text(
-            'This changes the currency symbol and formatting across all existing purchases and balances without converting numerical amounts.',
+            'All existing amounts will use the new currency symbol. Their values will stay the same.',
           ),
           actions: [
             TextButton(
@@ -145,49 +231,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       );
       if (confirmed != true || !mounted) return;
     }
-    await ref.read(repositoryProvider).updateSettings(currencyCode: code);
-  }
-
-  Future<void> _confirmSeedDemoData() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Load Demo Data?'),
-        content: const Text(
-          'This replaces current data with realistic sample friends, squads, cinema/pizza/concert purchases, partial payments, and history so you can explore every feature.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Load Demo Data'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-
-    setState(() => _busy = true);
-    try {
-      await ref.read(repositoryProvider).seedDemoData();
-      if (!mounted) return;
-      HapticFeedback.mediumImpact();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Demo data loaded!')),
-      );
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    await _update(currency: code);
   }
 
   Future<void> _confirmClearAll() async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Clear All Data?'),
+        title: const Text('Clear local data?'),
         content: const Text(
           'This permanently deletes all friends, squads, purchases, payment records, and saved payment details on this device.',
         ),
@@ -202,7 +253,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Delete Everything'),
+            child: const Text('Delete everything'),
           ),
         ],
       ),
@@ -212,13 +263,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     setState(() => _busy = true);
     try {
       await ref.read(repositoryProvider).clearAllData();
-      _paymentDetailsCtrl.clear();
-      _paymentDetailsInitialized = true;
       if (!mounted) return;
       HapticFeedback.mediumImpact();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('All local data cleared.')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('All local data cleared.')));
+    } catch (_) {
+      if (mounted) _showError('Couldn’t clear your data. Please try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -226,344 +277,348 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final settingsAsync = ref.watch(settingsStreamProvider);
-    final settings = settingsAsync.value ?? const AppSettingsData();
-    if (!_paymentDetailsInitialized && settingsAsync.hasValue) {
-      _paymentDetailsCtrl.text = settings.paymentDetails;
-      _paymentDetailsInitialized = true;
-    }
-    final repo = ref.read(repositoryProvider);
-    final scheme = Theme.of(context).colorScheme;
-    final samplePreview = ReminderFormatter.formatFriendReminder(
-      friendName: 'Kuba',
-      unpaidItems: [
-        ReminderItemLine(
-          purchaseTitle: 'Cinema Tickets',
-          date: DateTime.now().subtract(const Duration(days: 2)),
-          remainingMinor: 4200,
-          totalShareMinor: 4200,
-        ),
-      ],
-      currency: settings.currency,
-      paymentDetails: _paymentDetailsCtrl.text,
-    );
-
+    final settings = ref.watch(settingsStreamProvider);
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Settings'),
-      ),
-      body: AdaptivePageBody(
-        maxWidth: 720,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
-          children: [
-            const SectionHeader(
-              title: 'Appearance & Currency',
-              subtitle: 'Customize look, feel, and default formatting',
+      appBar: AppBar(title: const Text('Settings')),
+      body: SafeArea(
+        child: settings.when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (_, _) => Center(
+            child: TextButton.icon(
+              onPressed: () => ref.invalidate(settingsStreamProvider),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry loading settings'),
             ),
-            const SizedBox(height: 10),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Theme Mode',
-                      style: Theme.of(context).textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      width: double.infinity,
-                      child: SegmentedButton<ThemeMode>(
-                        segments: const [
-                          ButtonSegment(
-                            value: ThemeMode.system,
-                            label: Text('System'),
-                            icon: Icon(Icons.brightness_auto_rounded, size: 17),
-                          ),
-                          ButtonSegment(
-                            value: ThemeMode.light,
-                            label: Text('Light'),
-                            icon: Icon(Icons.light_mode_rounded, size: 17),
-                          ),
-                          ButtonSegment(
-                            value: ThemeMode.dark,
-                            label: Text('Dark'),
-                            icon: Icon(Icons.dark_mode_rounded, size: 17),
-                          ),
-                        ],
-                        selected: {settings.themeMode},
-                        onSelectionChanged: (selected) {
-                          HapticFeedback.selectionClick();
-                          repo.updateSettings(themeMode: selected.first);
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    Text(
-                      'Display Currency',
-                      style: Theme.of(context).textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Formats all amounts using this symbol (no FX conversion).',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: CurrencyConfig.presets.map((c) {
-                        final selected = c.code == settings.currencyCode;
-                        return ChoiceChip(
-                          selected: selected,
-                          label: Text('${c.code} (${c.symbol})'),
-                          onSelected: (_) =>
-                              _selectCurrency(c.code, settings.currencyCode),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 12),
-                    const Divider(),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Include myself in splits by default'),
-                      subtitle: const Text(
-                        'Your own share is marked covered automatically',
-                      ),
-                      value: settings.defaultIncludeSelf,
-                      onChanged: (v) {
-                        HapticFeedback.selectionClick();
-                        repo.updateSettings(defaultIncludeSelf: v);
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 22),
-            const SectionHeader(
-              title: 'Your Payment Details',
-              subtitle: 'Appended automatically when copying chat reminders',
-            ),
-            const SizedBox(height: 10),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    TextField(
-                      controller: _paymentDetailsCtrl,
-                      maxLines: 3,
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: 'BLIK / IBAN / Revolut / Handle',
-                        hintText:
-                            'e.g.\nBLIK: +48 500 000 000\nRevolut: @yourname',
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHighest
-                            .withValues(alpha: 0.65),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: scheme.outline),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.chat_bubble_outline_rounded,
-                                size: 14,
-                                color: scheme.primary,
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                'Live reminder preview',
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .labelMedium
-                                    ?.copyWith(
-                                      color: scheme.primary,
-                                      fontSize: 11.5,
-                                    ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            samplePreview,
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodySmall
-                                ?.copyWith(height: 1.38),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: FilledButton.icon(
-                        onPressed: _savePaymentDetails,
-                        icon: const Icon(Icons.save_outlined, size: 18),
-                        label: const Text('Save Details'),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 22),
-            const SectionHeader(
-              title: 'Backup & Data',
-              subtitle: 'All data stays offline on your device in SQLite',
-            ),
-            const SizedBox(height: 10),
-            Card(
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                children: [
-                  _SettingsActionTile(
-                    icon: Icons.ios_share_rounded,
-                    iconColor: PayBackColors.sky,
-                    title: 'Export & Share JSON Backup',
-                    subtitle: 'Save or send a portable backup file',
-                    enabled: !_busy,
-                    onTap: _exportBackupShareFile,
+          ),
+          data: (value) => AdaptivePageBody(
+            maxWidth: 920,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final wide = constraints.maxWidth >= 710;
+                final preferences = _preferences(value);
+                final data = _dataSection();
+                return SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(
+                    wide ? 26 : 18,
+                    8,
+                    wide ? 26 : 18,
+                    28,
                   ),
-                  const Divider(height: 1, indent: 64),
-                  _SettingsActionTile(
-                    icon: Icons.copy_all_rounded,
-                    iconColor: const Color(0xFF4F46E5),
-                    title: 'Copy JSON Backup to Clipboard',
-                    subtitle: 'Quick text export of all records',
-                    enabled: !_busy,
-                    onTap: _exportBackupCopy,
-                  ),
-                  const Divider(height: 1, indent: 64),
-                  _SettingsActionTile(
-                    icon: Icons.restore_rounded,
-                    iconColor: PayBackColors.amber,
-                    title: 'Import JSON Backup',
-                    subtitle: 'Restore from a previously exported JSON',
-                    enabled: !_busy,
-                    onTap: _showImportDialog,
-                  ),
-                  const Divider(height: 1, indent: 64),
-                  _SettingsActionTile(
-                    icon: Icons.auto_awesome_rounded,
-                    iconColor: PayBackColors.emerald,
-                    title: 'Load Demo Data',
-                    subtitle:
-                        'Populate sample friends, squads & cinema/dinner splits',
-                    enabled: !_busy,
-                    onTap: _confirmSeedDemoData,
-                  ),
-                  const Divider(height: 1, indent: 64),
-                  _SettingsActionTile(
-                    icon: Icons.delete_forever_outlined,
-                    iconColor: PayBackColors.rose,
-                    title: 'Clear All Local Data',
-                    titleColor: PayBackColors.rose,
-                    subtitle: 'Start completely fresh',
-                    enabled: !_busy,
-                    onTap: _confirmClearAll,
-                  ),
-                ],
-              ),
+                  child: wide
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          spacing: 24,
+                          children: [
+                            Expanded(child: preferences),
+                            Expanded(child: data),
+                          ],
+                        )
+                      : Column(spacing: 24, children: [preferences, data]),
+                );
+              },
             ),
-            const SizedBox(height: 22),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Row(
-                  children: [
-                    const PayBackLogo(size: 40),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'PayBack',
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w800),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'Offline-first group payback tracker · dev.ketr4x.payback',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
   }
+
+  Widget _preferences(AppSettingsData settings) {
+    final currency = settings.currency;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _Section(
+          title: 'Appearance',
+          child: ThemePicker(
+            selected: settings.themeMode,
+            onChanged: _busy ? null : (mode) => _update(theme: mode),
+          ),
+        ),
+        const SizedBox(height: 24),
+        _Section(
+          title: 'Preferences',
+          child: Card(
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                _SettingsTile(
+                  icon: Icons.currency_exchange_rounded,
+                  title: 'Currency',
+                  value: '${currency.code}  ${currency.symbol}',
+                  onTap: _busy ? null : () => _chooseCurrency(currency),
+                ),
+                const Divider(indent: 66),
+                _SettingsTile(
+                  icon: Icons.person_outline_rounded,
+                  title: 'Include me in splits',
+                  subtitle: 'Applies to new purchases',
+                  trailing: Switch(
+                    value: settings.defaultIncludeSelf,
+                    onChanged: _busy ? null : (v) => _update(includeSelf: v),
+                  ),
+                  onTap: _busy
+                      ? null
+                      : () =>
+                            _update(includeSelf: !settings.defaultIncludeSelf),
+                ),
+                const Divider(indent: 66),
+                _SettingsTile(
+                  icon: Icons.account_balance_wallet_outlined,
+                  title: 'Payment details',
+                  subtitle: settings.paymentDetails.isEmpty
+                      ? 'Add to reminders'
+                      : 'Included in reminders',
+                  onTap: _busy
+                      ? null
+                      : () => _editDetails(settings.paymentDetails),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _dataSection() {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _Section(
+          title: 'Backup & data',
+          child: Card(
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                if (_busy) const LinearProgressIndicator(),
+                _SettingsTile(
+                  icon: Icons.file_upload_outlined,
+                  title: 'Export backup',
+                  onTap: _busy ? null : _exportOptions,
+                ),
+                const Divider(indent: 66),
+                _SettingsTile(
+                  icon: Icons.restore_rounded,
+                  title: 'Restore backup',
+                  onTap: _busy ? null : _showImportDialog,
+                ),
+              ],
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(6, 12, 6, 16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.lock_outline_rounded,
+                size: 16,
+                color: theme.textTheme.bodySmall?.color,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  'Records stay on this device. Export a backup before switching phones.',
+                  style: theme.textTheme.bodySmall?.copyWith(height: 1.4),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: theme.colorScheme.error,
+            ),
+            onPressed: _busy ? null : _confirmClearAll,
+            icon: const Icon(Icons.delete_outline_rounded, size: 20),
+            label: const Text('Clear local data'),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
-class _SettingsActionTile extends StatelessWidget {
-  const _SettingsActionTile({
+class _Section extends StatelessWidget {
+  const _Section({required this.title, required this.child});
+  final String title;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.only(left: 4, bottom: 10),
+        child: Text(
+          title,
+          style: Theme.of(context).textTheme.titleMedium
+              ?.copyWith(fontWeight: FontWeight.w700),
+        ),
+      ),
+      child,
+    ],
+  );
+}
+
+class _SettingsTile extends StatelessWidget {
+  const _SettingsTile({
     required this.icon,
-    required this.iconColor,
     required this.title,
-    required this.subtitle,
-    required this.enabled,
     required this.onTap,
-    this.titleColor,
+    this.subtitle,
+    this.value,
+    this.trailing,
   });
 
   final IconData icon;
-  final Color iconColor;
   final String title;
-  final String subtitle;
-  final bool enabled;
-  final VoidCallback onTap;
-  final Color? titleColor;
+  final VoidCallback? onTap;
+  final String? subtitle;
+  final String? value;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final largeText = MediaQuery.textScalerOf(context).scale(14) > 18;
+    final caption = subtitle ?? (largeText ? value : null);
     return ListTile(
-      enabled: enabled,
+      enabled: onTap != null,
       onTap: onTap,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
       leading: Container(
         width: 38,
         height: 38,
         decoration: BoxDecoration(
-          color: iconColor.withValues(alpha: 0.14),
-          borderRadius: BorderRadius.circular(11),
+          color: scheme.primaryContainer.withValues(alpha: 0.7),
+          borderRadius: BorderRadius.circular(12),
         ),
-        child: Icon(icon, size: 20, color: iconColor),
+        child: Icon(icon, size: 21, color: scheme.onPrimaryContainer),
       ),
       title: Text(
         title,
-        style: TextStyle(
-          fontWeight: FontWeight.w600,
-          color: titleColor,
+        style: theme.textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w600),
+      ),
+      subtitle: caption == null
+          ? null
+          : Text(caption, style: theme.textTheme.bodySmall),
+      trailing:
+          trailing ??
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 5,
+            children: [
+              if (!largeText && value != null)
+                Text(
+                  value!,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: scheme.primary,
+                  ),
+                ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 21,
+                color: theme.textTheme.bodySmall?.color,
+              ),
+            ],
+          ),
+    );
+  }
+}
+
+enum _Export { share, copy }
+
+Future<T?> _sheet<T>(
+  BuildContext context,
+  String title,
+  List<Widget> children,
+) => showModalBottomSheet<T>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  showDragHandle: true,
+  builder: (context) => SafeArea(
+    top: false,
+    child: Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(22, 0, 22, 22),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(title, style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 10),
+            ...children,
+          ],
         ),
       ),
-      subtitle: Text(subtitle),
-      trailing: Icon(
-        Icons.chevron_right_rounded,
-        size: 20,
-        color: Theme.of(context).textTheme.bodySmall?.color,
-      ),
+    ),
+  ),
+);
+
+class _PaymentEditor extends StatefulWidget {
+  const _PaymentEditor({required this.initial});
+  final String initial;
+
+  @override
+  State<_PaymentEditor> createState() => _PaymentEditorState();
+}
+
+class _PaymentEditorState extends State<_PaymentEditor> {
+  late final _controller = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          autofocus: true,
+          controller: _controller,
+          minLines: 2,
+          maxLines: 4,
+          decoration: const InputDecoration(
+            hintText: 'BLIK number, IBAN or Revolut handle',
+          ),
+        ),
+        const SizedBox(height: 18),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            ValueListenableBuilder(
+              valueListenable: _controller,
+              builder: (context, value, _) {
+                final details = value.text.trim();
+                return FilledButton(
+                  onPressed: details == widget.initial
+                      ? null
+                      : () => Navigator.pop(context, details),
+                  child: const Text('Save'),
+                );
+              },
+            ),
+          ],
+        ),
+      ],
     );
   }
 }
@@ -588,14 +643,14 @@ class _ImportBackupDialogState extends State<_ImportBackupDialog> {
     final clip = await Clipboard.getData(Clipboard.kTextPlain);
     if (!mounted) return;
     if (clip?.text != null) {
-      _controller.text = clip!.text!;
+      setState(() => _controller.text = clip!.text!);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Import JSON Backup'),
+      title: const Text('Restore backup'),
       content: SingleChildScrollView(
         child: SizedBox(
           width: double.maxFinite,
@@ -610,6 +665,7 @@ class _ImportBackupDialogState extends State<_ImportBackupDialog> {
               const SizedBox(height: 12),
               TextField(
                 controller: _controller,
+                onChanged: (_) => setState(() {}),
                 maxLines: 6,
                 style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
                 decoration: const InputDecoration(
@@ -636,8 +692,10 @@ class _ImportBackupDialogState extends State<_ImportBackupDialog> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: () => Navigator.of(context).pop(_controller.text),
-          child: const Text('Restore Backup'),
+          onPressed: _controller.text.trim().isEmpty
+              ? null
+              : () => Navigator.of(context).pop(_controller.text),
+          child: const Text('Restore backup'),
         ),
       ],
     );

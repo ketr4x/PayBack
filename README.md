@@ -18,7 +18,7 @@ Built for the common case where one person pays for the whole group (cinema tick
 - **Flexible splits**: Split purchases by **Equal**, **Exact amounts**, **Shares/Units** (e.g. someone took two tickets), or **Itemized** receipt lines. Toggle whether to include your own share as already covered.
 - **Cent-accurate accounting**: All amounts are stored as integer minor units (grosze/cents) with deterministic remainder distribution so splits always add up to the exact total.
 - **Partial payments & FIFO settlement**: Mark individual shares paid (with undo), record partial payments tagged by method (BLIK, bank transfer, Revolut, cash, card), or record a single lump transfer on a friend's profile and apply it oldest-first across their unpaid items.
-- **Friends & Squads**: Per-friend profiles with open balances, payment history, average payback speed, and reusable friend groups (e.g. *Cinema Crew*) for one-tap purchase splitting.
+- **Friends & Squads**: Per-friend profiles with open balances, payment history, average payback speed, and reusable friend groups for one-tap purchase splitting.
 - **Chat reminders**: Generate, preview, copy, or share a formatted summary of what a friend owes you—optionally appending your saved BLIK/IBAN/Revolut details.
 - **Insights**: Overall recovery ring, 6-month fronted vs. collected chart, category breakdown, and payback speed ranking.
 - **Local backup**: Export, share, or restore your full database via validated JSON backups.
@@ -46,7 +46,7 @@ lib/
   data/
     database/             # Drift tables, AppDatabase & generated code
     models/               # Domain & aggregate view models
-    repositories/         # PaybackRepository (CRUD, FIFO settle, JSON backup, demo seeder)
+    repositories/         # PaybackRepository (CRUD, FIFO settle, JSON backup)
   providers/              # Riverpod stream & computed providers
   shared/widgets/         # Reusable cards, avatars, progress bars, payment & friend sheets
   features/
@@ -72,7 +72,7 @@ dart run build_runner build
 flutter run
 ```
 
-To try the app with sample friends, squads, and outings, tap **Load Demo Data** on the home screen or in **Settings**.
+Start with **New Purchase** on Home. Add friends as you split the bill, or save a group in **Squads** for future purchases.
 
 ## Testing & checks
 

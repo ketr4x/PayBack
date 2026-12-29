@@ -185,8 +185,20 @@ class PaybackRepository {
         for (final item in items) {
           final decoded = _decodeStringList(item.assigneeIdsJson);
           if (decoded.contains(id)) {
-            final filtered = decoded.where((a) => a != id).toList();
-            if (filtered.isEmpty) {
+            final assignees = decoded.toSet().toList();
+            final split = SplitCalculator.calculateItemized(
+              items: [
+                ItemizedLineInput(
+                  name: item.name,
+                  amountMinor: item.amountMinor,
+                  assigneeIds: assignees,
+                ),
+              ],
+            );
+            final adjusted =
+                item.amountMinor - (split.friendSharesMinor[id] ?? 0);
+            final filtered = assignees.where((a) => a != id).toList();
+            if (filtered.isEmpty || adjusted <= 0) {
               await (_db.delete(_db.purchaseItems)
                     ..where((t) => t.id.equals(item.id)))
                   .go();
@@ -195,6 +207,7 @@ class PaybackRepository {
                     ..where((t) => t.id.equals(item.id)))
                   .write(
                 PurchaseItemsCompanion(
+                  amountMinor: Value(adjusted),
                   assigneeIdsJson: Value(jsonEncode(filtered)),
                 ),
               );
@@ -225,6 +238,7 @@ class PaybackRepository {
     final squads = await (_db.select(_db.squads)
           ..orderBy([(t) => OrderingTerm.asc(t.name.lower())]))
         .get();
+    if (squads.isEmpty) return const [];
     final members = await _db.select(_db.squadMembers).get();
     final friends = await _db.select(_db.friends).get();
     final friendMap = {for (final f in friends) f.id: f};
@@ -318,6 +332,7 @@ class PaybackRepository {
             (t) => OrderingTerm.desc(t.createdAt),
           ]))
         .get();
+    if (purchases.isEmpty) return const [];
     final friends = await _db.select(_db.friends).get();
     final shares = await _db.select(_db.purchaseShares).get();
     final items = await (_db.select(_db.purchaseItems)
@@ -417,6 +432,17 @@ class PaybackRepository {
   }
 
   Future<String> savePurchase(PurchaseSaveInput input) async {
+    final shares = input.friendSharesMinor;
+    if (input.title.trim().isEmpty ||
+        input.totalMinor <= 0 ||
+        input.myShareMinor < 0 ||
+        (!input.includeSelf && input.myShareMinor != 0) ||
+        shares.isEmpty ||
+        shares.values.any((amount) => amount < 0) ||
+        shares.values.fold(input.myShareMinor, (sum, v) => sum + v) !=
+            input.totalMinor) {
+      throw ArgumentError('Provide a title and shares that match the total.');
+    }
     final purchaseId = input.id ?? _uuid.v4();
     await _db.transaction(() async {
       // Repository-level payment integrity check on edits:
@@ -428,13 +454,18 @@ class PaybackRepository {
                 ..where((t) => t.purchaseId.equals(purchaseId)))
               .get();
 
+      final lastPayment = <String, DateTime>{};
       final paidByShareId = <String, int>{};
       for (final existing in existingShares) {
         final existingPayments = await (_db.select(_db.payments)
-              ..where((t) => t.shareId.equals(existing.id)))
+              ..where((t) => t.shareId.equals(existing.id))
+              ..orderBy([(t) => OrderingTerm.desc(t.paidAt)]))
             .get();
         final paid = existingPayments.fold<int>(0, (s, p) => s + p.amountMinor);
         paidByShareId[existing.id] = paid;
+        if (existingPayments.isNotEmpty) {
+          lastPayment[existing.id] = existingPayments.first.paidAt;
+        }
 
         final newShareMinor = input.friendSharesMinor[existing.friendId];
         if (newShareMinor == null && paid > 0) {
@@ -504,7 +535,7 @@ class PaybackRepository {
         if (existing != null) {
           final paid = paidByShareId[existing.id] ?? 0;
           final settledAt = paid >= shareMinor
-              ? (existing.settledAt ?? DateTime.now())
+              ? (lastPayment[existing.id] ?? existing.settledAt ?? DateTime.now())
               : null;
           await (_db.update(_db.purchaseShares)
                 ..where((t) => t.id.equals(existing.id)))
@@ -611,9 +642,7 @@ class PaybackRepository {
 
       final newTotalPaid = alreadyPaid + applied;
       if (newTotalPaid >= share.shareMinor) {
-        await (_db.update(_db.purchaseShares)
-              ..where((t) => t.id.equals(shareId)))
-            .write(PurchaseSharesCompanion(settledAt: Value(timestamp)));
+        await _recomputeShareSettledAt(shareId);
       }
     });
 
@@ -770,9 +799,7 @@ class PaybackRepository {
 
         if (payNow >= item.remaining) {
           settledSharesCount++;
-          await (_db.update(_db.purchaseShares)
-                ..where((t) => t.id.equals(item.share.id)))
-              .write(PurchaseSharesCompanion(settledAt: Value(timestamp)));
+          await _recomputeShareSettledAt(item.share.id);
         }
       }
     });
@@ -891,15 +918,11 @@ class PaybackRepository {
     return summaries;
   }
 
-  static FriendDetailData? computeFriendDetail(
-    String friendId,
-    List<Friend> friends,
+  static FriendDetailData computeFriendDetail(
+    FriendSummary summary,
     List<PurchaseDetail> purchases,
   ) {
-    final friend = friends.where((f) => f.id == friendId).firstOrNull;
-    if (friend == null) return null;
-
-    final summary = computeFriendSummaries([friend], purchases).first;
+    final friendId = summary.friend.id;
     final allShares = <ShareDetail>[];
     final allPayments = <PaymentRecord>[];
 
@@ -935,17 +958,12 @@ class PaybackRepository {
   }
 
   static InsightsData computeInsights(
-    List<Friend> friends,
-    List<PurchaseDetail> purchases, {
+    List<FriendSummary> friendSummaries,
+    List<PurchaseDetail> purchases,
+    PurchaseTotals totals, {
     DateTime? now,
   }) {
     final ref = now ?? DateTime.now();
-    var totalFronted = 0;
-    var totalOwedToMe = 0;
-    var totalRecovered = 0;
-    var totalExpectedFromFriends = 0;
-    var activeCount = 0;
-
     final categoryTotals = <PurchaseCategory, int>{};
     final categoryCounts = <PurchaseCategory, int>{};
     final paybackDaysAll = <double>[];
@@ -960,12 +978,6 @@ class PaybackRepository {
     String monthKey(DateTime d) => '${d.year}-${d.month}';
 
     for (final p in purchases) {
-      totalFronted += p.totalMinor;
-      totalExpectedFromFriends += p.totalOwedByFriendsMinor;
-      totalOwedToMe += p.remainingMinor;
-      totalRecovered += p.totalCollectedMinor;
-      if (!p.isFullySettled) activeCount++;
-
       categoryTotals[p.category] =
           (categoryTotals[p.category] ?? 0) + p.totalMinor;
       categoryCounts[p.category] = (categoryCounts[p.category] ?? 0) + 1;
@@ -1008,7 +1020,6 @@ class PaybackRepository {
         .toList()
       ..sort((a, b) => b.totalMinor.compareTo(a.totalMinor));
 
-    final friendSummaries = computeFriendSummaries(friends, purchases);
     final friendStats = friendSummaries
         .where((fs) => fs.totalSharesCount > 0)
         .map(
@@ -1030,24 +1041,21 @@ class PaybackRepository {
         return a.avgPaybackDays!.compareTo(b.avgPaybackDays!);
       });
 
-    final recoveryRate = totalExpectedFromFriends <= 0
-        ? 1.0
-        : (totalRecovered / totalExpectedFromFriends).clamp(0.0, 1.0);
     final overallAvg = paybackDaysAll.isEmpty
         ? null
         : paybackDaysAll.reduce((a, b) => a + b) / paybackDaysAll.length;
 
     return InsightsData(
-      totalFrontedLifetimeMinor: totalFronted,
-      totalOwedToMeMinor: totalOwedToMe,
-      totalRecoveredMinor: totalRecovered,
-      recoveryRate: recoveryRate,
+      totalFrontedLifetimeMinor: totals.fronted,
+      totalOwedToMeMinor: totals.owed,
+      totalRecoveredMinor: totals.recovered,
+      recoveryRate: totals.recoveryRate,
       overallAvgPaybackDays: overallAvg,
       monthlyCashflow: monthly,
       categoryBreakdowns: categories,
       friendStats: friendStats,
       totalPurchasesCount: purchases.length,
-      activePurchasesCount: activeCount,
+      activePurchasesCount: totals.active,
     );
   }
 
@@ -1055,7 +1063,9 @@ class PaybackRepository {
   // JSON BACKUP EXPORT & STRICT IMPORT
   // ---------------------------------------------------------------------------
 
-  Future<String> exportBackupJson() async {
+  Future<String> exportBackupJson() => _db.transaction(_exportSnapshot);
+
+  Future<String> _exportSnapshot() async {
     final friends = await _db.select(_db.friends).get();
     final squads = await _db.select(_db.squads).get();
     final squadMembers = await _db.select(_db.squadMembers).get();
@@ -1397,6 +1407,10 @@ class PaybackRepository {
       );
     }
 
+    final outstanding = {
+      for (final s in sharesToInsert) s.id.value: s.shareMinor.value,
+    };
+    final latestPayments = <String, DateTime>{};
     final paymentsToInsert = <PaymentsCompanion>[];
     for (final m in paymentsRaw) {
       final id = requireId(m, 'id', 'payments');
@@ -1412,6 +1426,16 @@ class PaybackRepository {
       if (amountMinor <= 0) {
         throw const FormatException('Payment amount must be greater than zero.');
       }
+      final remaining = outstanding[shareId]!;
+      if (amountMinor > remaining) {
+        throw const FormatException('Payments exceed the amount of a share.');
+      }
+      outstanding[shareId] = remaining - amountMinor;
+      final date = DateTime.parse(requireId(m, 'paidAt', 'payments'));
+      final previous = latestPayments[shareId];
+      if (previous == null || date.isAfter(previous)) {
+        latestPayments[shareId] = date;
+      }
       paymentsToInsert.add(
         PaymentsCompanion.insert(
           id: id,
@@ -1420,10 +1444,37 @@ class PaybackRepository {
           amountMinor: amountMinor,
           methodId: Value((m['methodId'] as String?) ?? 'blik'),
           note: Value(m['note'] as String?),
-          paidAt: DateTime.parse(requireId(m, 'paidAt', 'payments')),
+          paidAt: date,
           batchId: Value(m['batchId'] as String?),
         ),
       );
+    }
+
+    final totals = {
+      for (final p in purchasesToInsert) p.id.value: p.myShareMinor.value,
+    };
+    final participants = <String, Set<String>>{};
+    for (final share in sharesToInsert) {
+      final id = share.purchaseId.value;
+      totals[id] = totals[id]! + share.shareMinor.value;
+      (participants[id] ??= {}).add(share.friendId.value);
+    }
+    for (final purchase in purchasesToInsert) {
+      final id = purchase.id.value;
+      if (purchase.totalMinor.value == 0 ||
+          !participants.containsKey(id) ||
+          totals[id] != purchase.totalMinor.value ||
+          (!purchase.includeSelf.value && purchase.myShareMinor.value != 0)) {
+        throw const FormatException('Purchase shares do not match the total.');
+      }
+      if (purchase.includeSelf.value) participants[id]!.add(kSelfParticipantId);
+    }
+    for (final item in itemsToInsert) {
+      final assignees = jsonDecode(item.assigneeIdsJson.value) as List;
+      if (assignees.isEmpty ||
+          !participants[item.purchaseId.value]!.containsAll(assignees)) {
+        throw const FormatException('Receipt item has invalid participants.');
+      }
     }
 
     final settingsMap = decoded['settings'];
@@ -1467,7 +1518,11 @@ class PaybackRepository {
         await _db.into(_db.purchaseItems).insert(row);
       }
       for (final row in sharesToInsert) {
-        await _db.into(_db.purchaseShares).insert(row);
+        final id = row.id.value;
+        final settledAt = outstanding[id] == 0 ? latestPayments[id] : null;
+        await _db.into(_db.purchaseShares).insert(
+          row.copyWith(settledAt: Value(settledAt)),
+        );
       }
       for (final row in paymentsToInsert) {
         await _db.into(_db.payments).insert(row);
@@ -1476,14 +1531,17 @@ class PaybackRepository {
   }
 
   // ---------------------------------------------------------------------------
-  // DEMO DATA SEEDER & RESET
+  // LOCAL DATA RESET
   // ---------------------------------------------------------------------------
 
   Future<void> clearAllData() async {
     await _db.transaction(() async {
       await _clearTransactionalTables();
       await (_db.update(_db.appSettingsTable)..where((t) => t.id.equals(1)))
-          .write(const AppSettingsTableCompanion(paymentDetails: Value('')));
+          .write(const AppSettingsTableCompanion(
+            paymentDetails: Value(''),
+            onboardingDismissed: Value(false),
+          ));
     });
   }
 
@@ -1495,362 +1553,6 @@ class PaybackRepository {
     await _db.delete(_db.squadMembers).go();
     await _db.delete(_db.squads).go();
     await _db.delete(_db.friends).go();
-  }
-
-  /// Populates realistic Polish/group-outing sample data in PLN so the app
-  /// showcases every feature immediately (equal, itemized, shares, partial
-  /// payments, overdue, settled history, squads, and multi-month insights).
-  /// Leaves user payment details untouched so fake instructions are never sent.
-  Future<void> seedDemoData() async {
-    final now = DateTime.now();
-    await _db.transaction(() async {
-      await _clearTransactionalTables();
-
-      final majaId = _uuid.v4();
-      final kubaId = _uuid.v4();
-      final olaId = _uuid.v4();
-      final tomekId = _uuid.v4();
-      final zosiaId = _uuid.v4();
-
-      Future<void> addFriend(
-        String id,
-        String name,
-        String handle,
-        int color,
-        String? emoji,
-      ) async {
-        await _db.into(_db.friends).insert(
-              FriendsCompanion.insert(
-                id: id,
-                name: name,
-                handle: Value(handle),
-                avatarColor: color,
-                emoji: Value(emoji),
-                createdAt: now.subtract(const Duration(days: 90)),
-              ),
-            );
-      }
-
-      await addFriend(
-          majaId, 'Maja Kowalska', '@maja.k', kAvatarColorValues[0], null);
-      await addFriend(
-          kubaId, 'Kuba Nowak', '+48 501 234 567', kAvatarColorValues[1], null);
-      await addFriend(
-          olaId, 'Ola Wiśniewska', '@ola.rev', kAvatarColorValues[5], null);
-      await addFriend(tomekId, 'Tomek Zieliński', 'BLIK 602 987 111',
-          kAvatarColorValues[3], null);
-      await addFriend(
-          zosiaId, 'Zosia Kamińska', '@zosia', kAvatarColorValues[2], null);
-
-      // Squads
-      final cinemaCrewId = _uuid.v4();
-      final weekendSquadId = _uuid.v4();
-      await _db.into(_db.squads).insert(
-            SquadsCompanion.insert(
-              id: cinemaCrewId,
-              name: 'Cinema Crew',
-              emoji: const Value('🎬'),
-              color: kAvatarColorValues[2],
-              createdAt: now.subtract(const Duration(days: 60)),
-            ),
-          );
-      for (final fid in [majaId, kubaId, olaId]) {
-        await _db.into(_db.squadMembers).insert(
-              SquadMembersCompanion.insert(squadId: cinemaCrewId, friendId: fid),
-            );
-      }
-
-      await _db.into(_db.squads).insert(
-            SquadsCompanion.insert(
-              id: weekendSquadId,
-              name: 'Weekend Squad',
-              emoji: const Value('🍕'),
-              color: kAvatarColorValues[3],
-              createdAt: now.subtract(const Duration(days: 45)),
-            ),
-          );
-      for (final fid in [majaId, kubaId, tomekId, zosiaId]) {
-        await _db.into(_db.squadMembers).insert(
-              SquadMembersCompanion.insert(
-                  squadId: weekendSquadId, friendId: fid),
-            );
-      }
-
-      // 1) Active Cinema Purchase
-      final p1Id = _uuid.v4();
-      final p1Date = now.subtract(const Duration(days: 3));
-      await _db.into(_db.purchases).insert(
-            PurchasesCompanion.insert(
-              id: p1Id,
-              title: 'Dune: Messiah IMAX Tickets',
-              totalMinor: 16800,
-              myShareMinor: const Value(4200),
-              includeSelf: const Value(true),
-              categoryId: Value(PurchaseCategory.cinema.id),
-              splitMode: Value(SplitMode.equal.id),
-              purchaseDate: p1Date,
-              dueDate: Value(now.add(const Duration(days: 4))),
-              location: const Value('Cinema City IMAX'),
-              notes: const Value('Row 9 center seats, bought online'),
-              createdAt: p1Date,
-            ),
-          );
-      final p1MajaShare = _uuid.v4();
-      final p1KubaShare = _uuid.v4();
-      final p1OlaShare = _uuid.v4();
-      await _db.into(_db.purchaseShares).insert(PurchaseSharesCompanion.insert(
-            id: p1MajaShare,
-            purchaseId: p1Id,
-            friendId: majaId,
-            shareMinor: 4200,
-            settledAt: Value(now.subtract(const Duration(days: 2))),
-          ));
-      await _db.into(_db.purchaseShares).insert(PurchaseSharesCompanion.insert(
-            id: p1KubaShare,
-            purchaseId: p1Id,
-            friendId: kubaId,
-            shareMinor: 4200,
-          ));
-      await _db.into(_db.purchaseShares).insert(PurchaseSharesCompanion.insert(
-            id: p1OlaShare,
-            purchaseId: p1Id,
-            friendId: olaId,
-            shareMinor: 4200,
-          ));
-      await _db.into(_db.payments).insert(PaymentsCompanion.insert(
-            id: _uuid.v4(),
-            shareId: p1MajaShare,
-            friendId: majaId,
-            amountMinor: 4200,
-            methodId: Value(PaymentMethod.blik.id),
-            paidAt: now.subtract(const Duration(days: 2)),
-          ));
-      await _db.into(_db.payments).insert(PaymentsCompanion.insert(
-            id: _uuid.v4(),
-            shareId: p1OlaShare,
-            friendId: olaId,
-            amountMinor: 2000,
-            methodId: Value(PaymentMethod.cash.id),
-            note: const Value('Gave 20 zł cash at cinema'),
-            paidAt: p1Date,
-          ));
-
-      // 2) Active Itemized Pizza & Craft Drinks
-      final p2Id = _uuid.v4();
-      final p2Date = now.subtract(const Duration(days: 6));
-      await _db.into(_db.purchases).insert(
-            PurchasesCompanion.insert(
-              id: p2Id,
-              title: 'Neapolitan Pizza & Drinks',
-              totalMinor: 21500,
-              myShareMinor: const Value(5500),
-              includeSelf: const Value(true),
-              categoryId: Value(PurchaseCategory.food.id),
-              splitMode: Value(SplitMode.itemized.id),
-              purchaseDate: p2Date,
-              dueDate: Value(now.subtract(const Duration(days: 1))),
-              location: const Value('Ciao a Tutti'),
-              createdAt: p2Date,
-            ),
-          );
-      await _db.into(_db.purchaseItems).insert(PurchaseItemsCompanion.insert(
-            id: _uuid.v4(),
-            purchaseId: p2Id,
-            name: '3× Neapolitan Pizzas',
-            amountMinor: 13500,
-            assigneeIdsJson: jsonEncode([kSelfParticipantId, kubaId, tomekId]),
-            sortOrder: const Value(0),
-          ));
-      await _db.into(_db.purchaseItems).insert(PurchaseItemsCompanion.insert(
-            id: _uuid.v4(),
-            purchaseId: p2Id,
-            name: 'Truffle Fries & Focaccia',
-            amountMinor: 4000,
-            assigneeIdsJson:
-                jsonEncode([kSelfParticipantId, kubaId, tomekId, zosiaId]),
-            sortOrder: const Value(1),
-          ));
-      await _db.into(_db.purchaseItems).insert(PurchaseItemsCompanion.insert(
-            id: _uuid.v4(),
-            purchaseId: p2Id,
-            name: '2× Aperol Spritz',
-            amountMinor: 4000,
-            assigneeIdsJson: jsonEncode([tomekId, zosiaId]),
-            sortOrder: const Value(2),
-          ));
-      final p2ZosiaShare = _uuid.v4();
-      await _db.into(_db.purchaseShares).insert(PurchaseSharesCompanion.insert(
-            id: _uuid.v4(),
-            purchaseId: p2Id,
-            friendId: kubaId,
-            shareMinor: 5500,
-          ));
-      await _db.into(_db.purchaseShares).insert(PurchaseSharesCompanion.insert(
-            id: _uuid.v4(),
-            purchaseId: p2Id,
-            friendId: tomekId,
-            shareMinor: 7500,
-          ));
-      await _db.into(_db.purchaseShares).insert(PurchaseSharesCompanion.insert(
-            id: p2ZosiaShare,
-            purchaseId: p2Id,
-            friendId: zosiaId,
-            shareMinor: 3000,
-            settledAt: Value(now.subtract(const Duration(days: 4))),
-          ));
-      await _db.into(_db.payments).insert(PaymentsCompanion.insert(
-            id: _uuid.v4(),
-            shareId: p2ZosiaShare,
-            friendId: zosiaId,
-            amountMinor: 3000,
-            methodId: Value(PaymentMethod.revolut.id),
-            paidAt: now.subtract(const Duration(days: 4)),
-          ));
-
-      // 3) Active Concert Tickets (Shares mode — Tomek got 2 tickets!)
-      final p3Id = _uuid.v4();
-      final p3Date = now.subtract(const Duration(days: 10));
-      await _db.into(_db.purchases).insert(
-            PurchasesCompanion.insert(
-              id: p3Id,
-              title: 'Summer Festival Early-Bird Passes',
-              totalMinor: 60000,
-              myShareMinor: const Value(15000),
-              myWeight: const Value(1.0),
-              includeSelf: const Value(true),
-              categoryId: Value(PurchaseCategory.tickets.id),
-              splitMode: Value(SplitMode.shares.id),
-              purchaseDate: p3Date,
-              location: const Value('Going / eBilet'),
-              notes: const Value('Tomek grabbed an extra ticket for his sister'),
-              createdAt: p3Date,
-            ),
-          );
-      final p3MajaShare = _uuid.v4();
-      final p3TomekShare = _uuid.v4();
-      await _db.into(_db.purchaseShares).insert(PurchaseSharesCompanion.insert(
-            id: p3MajaShare,
-            purchaseId: p3Id,
-            friendId: majaId,
-            shareMinor: 15000,
-            weight: const Value(1.0),
-            settledAt: Value(now.subtract(const Duration(days: 8))),
-          ));
-      await _db.into(_db.purchaseShares).insert(PurchaseSharesCompanion.insert(
-            id: p3TomekShare,
-            purchaseId: p3Id,
-            friendId: tomekId,
-            shareMinor: 30000,
-            weight: const Value(2.0),
-          ));
-      await _db.into(_db.payments).insert(PaymentsCompanion.insert(
-            id: _uuid.v4(),
-            shareId: p3MajaShare,
-            friendId: majaId,
-            amountMinor: 15000,
-            methodId: Value(PaymentMethod.bankTransfer.id),
-            paidAt: now.subtract(const Duration(days: 8)),
-          ));
-      await _db.into(_db.payments).insert(PaymentsCompanion.insert(
-            id: _uuid.v4(),
-            shareId: p3TomekShare,
-            friendId: tomekId,
-            amountMinor: 15000,
-            methodId: Value(PaymentMethod.blik.id),
-            note: const Value('First ticket paid'),
-            paidAt: now.subtract(const Duration(days: 5)),
-          ));
-
-      // 4) Settled historical purchase (last month)
-      final p4Id = _uuid.v4();
-      final p4Date = now.subtract(const Duration(days: 34));
-      await _db.into(_db.purchases).insert(
-            PurchasesCompanion.insert(
-              id: p4Id,
-              title: 'Zakopane Roadtrip Fuel & Parking',
-              totalMinor: 36000,
-              myShareMinor: const Value(9000),
-              includeSelf: const Value(true),
-              categoryId: Value(PurchaseCategory.trips.id),
-              splitMode: Value(SplitMode.equal.id),
-              purchaseDate: p4Date,
-              createdAt: p4Date,
-            ),
-          );
-      for (final entry in [
-        (majaId, 1, PaymentMethod.blik),
-        (kubaId, 5, PaymentMethod.bankTransfer),
-        (olaId, 3, PaymentMethod.revolut),
-      ]) {
-        final sId = _uuid.v4();
-        final paidAt = p4Date.add(Duration(days: entry.$2));
-        await _db.into(_db.purchaseShares).insert(PurchaseSharesCompanion.insert(
-              id: sId,
-              purchaseId: p4Id,
-              friendId: entry.$1,
-              shareMinor: 9000,
-              settledAt: Value(paidAt),
-            ));
-        await _db.into(_db.payments).insert(PaymentsCompanion.insert(
-              id: _uuid.v4(),
-              shareId: sId,
-              friendId: entry.$1,
-              amountMinor: 9000,
-              methodId: Value(entry.$3.id),
-              paidAt: paidAt,
-            ));
-      }
-
-      // 5) Settled historical purchase (2 months ago)
-      final p5Id = _uuid.v4();
-      final p5Date = now.subtract(const Duration(days: 64));
-      await _db.into(_db.purchases).insert(
-            PurchasesCompanion.insert(
-              id: p5Id,
-              title: 'Vinyl Record Birthday Gift',
-              totalMinor: 24000,
-              myShareMinor: const Value(6000),
-              includeSelf: const Value(true),
-              categoryId: Value(PurchaseCategory.gifts.id),
-              splitMode: Value(SplitMode.equal.id),
-              purchaseDate: p5Date,
-              createdAt: p5Date,
-            ),
-          );
-      for (final entry in [
-        (majaId, 2, PaymentMethod.blik),
-        (zosiaId, 2, PaymentMethod.revolut),
-        (tomekId, 7, PaymentMethod.bankTransfer),
-      ]) {
-        final sId = _uuid.v4();
-        final paidAt = p5Date.add(Duration(days: entry.$2));
-        await _db.into(_db.purchaseShares).insert(PurchaseSharesCompanion.insert(
-              id: sId,
-              purchaseId: p5Id,
-              friendId: entry.$1,
-              shareMinor: 6000,
-              settledAt: Value(paidAt),
-            ));
-        await _db.into(_db.payments).insert(PaymentsCompanion.insert(
-              id: _uuid.v4(),
-              shareId: sId,
-              friendId: entry.$1,
-              amountMinor: 6000,
-              methodId: Value(entry.$3.id),
-              paidAt: paidAt,
-            ));
-      }
-
-      // Only mark onboarding dismissed; never overwrite user payment details.
-      await _db.into(_db.appSettingsTable).insert(
-            AppSettingsTableCompanion.insert(id: const Value(1)),
-            mode: InsertMode.insertOrIgnore,
-          );
-      await (_db.update(_db.appSettingsTable)..where((t) => t.id.equals(1)))
-          .write(
-        const AppSettingsTableCompanion(onboardingDismissed: Value(true)),
-      );
-    });
   }
 
   // ---------------------------------------------------------------------------

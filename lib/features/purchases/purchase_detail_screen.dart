@@ -484,6 +484,7 @@ class PurchaseDetailScreen extends ConsumerWidget {
         final result = await showRecordPaymentSheet(
           context,
           title: 'Record payment',
+          prefillFullAmount: false,
           subtitle: f.name,
           remainingMinor: s.remainingMinor,
           currency: currency,
@@ -619,7 +620,7 @@ class PurchaseDetailScreen extends ConsumerWidget {
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                     ),
                     onPressed: () => pay(custom: true),
-                    child: const Text('Partial / Custom Pay'),
+                    child: const Text('Enter Amount'),
                   ),
                 ],
               ),

@@ -130,10 +130,10 @@ class _AppShell extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final activePurchases =
-        ref.watch(insightsProvider).value?.activePurchasesCount ?? 0;
-    final owingFriends = (ref.watch(friendSummariesProvider).value ?? const [])
-        .where((f) => f.totalOwedMinor > 0)
-        .length;
+        ref.watch(purchaseTotalsProvider.select((totals) => totals.active));
+    final owingFriends = ref.watch(friendSummariesProvider.select(
+      (summaries) => summaries.value?.where((f) => !f.isSettled).length ?? 0,
+    ));
     final borderColor = Theme.of(context).colorScheme.outline;
 
     return LayoutBuilder(
@@ -144,6 +144,7 @@ class _AppShell extends ConsumerWidget {
             body: Row(
               children: [
                 NavigationRail(
+                  scrollable: true,
                   selectedIndex: navigationShell.currentIndex,
                   onDestinationSelected: _onSelect,
                   labelType: NavigationRailLabelType.all,

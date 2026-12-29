@@ -26,40 +26,40 @@ class HomeScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final insightsAsync = ref.watch(insightsProvider);
+    final totals = ref.watch(purchaseTotalsProvider);
     final summariesAsync = ref.watch(friendSummariesProvider);
     final purchasesAsync = ref.watch(purchasesProvider);
-    final squadsAsync = ref.watch(squadsProvider);
     final currency = ref.watch(currencyProvider);
-    final settings = ref.watch(settingsProvider);
+    final dismissed = ref.watch(
+      settingsProvider.select((s) => s.onboardingDismissed),
+    );
 
-    final insights = insightsAsync.value;
     final summaries = summariesAsync.value ?? const <FriendSummary>[];
     final purchases = purchasesAsync.value ?? const <PurchaseDetail>[];
-    final squads = squadsAsync.value ?? const <SquadWithMembers>[];
 
-    final isInitialLoading = (insightsAsync.isLoading && insights == null) ||
+    final isInitialLoading =
+        (summariesAsync.isLoading && !summariesAsync.hasValue) ||
         (purchasesAsync.isLoading && !purchasesAsync.hasValue);
-    final hasLoadError = (purchasesAsync.hasError && !purchasesAsync.hasValue) ||
+    final hasLoadError =
+        (purchasesAsync.hasError && !purchasesAsync.hasValue) ||
         (summariesAsync.hasError && !summariesAsync.hasValue);
 
-    final owingFriends =
-        summaries.where((s) => s.totalOwedMinor > 0).toList(growable: false);
-    final overduePurchases = purchases
-        .where((p) => p.isOverdue)
-        .toList(growable: false)
-      ..sort((a, b) {
-        final aDate = a.dueDate ?? a.purchaseDate;
-        final bDate = b.dueDate ?? b.purchaseDate;
-        return aDate.compareTo(bDate);
-      });
+    final owingFriends = summaries
+        .where((s) => s.totalOwedMinor > 0)
+        .toList(growable: false);
+    var overdueCount = 0;
+    PurchaseDetail? oldest;
+    for (final p in purchases) {
+      if (!p.isOverdue) continue;
+      overdueCount++;
+      if (oldest == null || p.dueDate!.isBefore(oldest.dueDate!)) oldest = p;
+    }
+    final oldestOverdue = oldest;
     final recentPurchases = purchases.take(5).toList(growable: false);
-    final hasAnyRecords =
-        purchases.isNotEmpty || summaries.isNotEmpty || squads.isNotEmpty;
-    final showOnboarding = !isInitialLoading &&
-        !hasLoadError &&
-        !hasAnyRecords &&
-        !settings.onboardingDismissed;
+    void newPurchase() {
+      HapticFeedback.lightImpact();
+      context.push('/purchases/new');
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -74,9 +74,9 @@ class HomeScreen extends ConsumerWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.5,
-                    ),
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.5,
+                ),
               ),
             ),
           ],
@@ -96,242 +96,205 @@ class HomeScreen extends ConsumerWidget {
       body: isInitialLoading
           ? const Center(child: CircularProgressIndicator())
           : hasLoadError
-              ? AdaptivePageBody(
-                  maxWidth: 760,
-                  child: EmptyState(
-                    icon: Icons.error_outline_rounded,
-                    title: 'Could not load your data',
-                    subtitle:
-                        'Something went wrong while reading local records. Try again or check Settings.',
-                    actionLabel: 'Retry',
-                    onAction: () {
+          ? AdaptivePageBody(
+              maxWidth: 760,
+              child: EmptyState(
+                icon: Icons.error_outline_rounded,
+                title: 'Could not load your data',
+                subtitle: 'Something went wrong while reading local records. Try again or check Settings.',
+                actionLabel: 'Retry',
+                onAction: () {
+                  HapticFeedback.lightImpact();
+                  ref.invalidate(purchasesProvider);
+                  ref.invalidate(friendsProvider);
+                  ref.invalidate(squadsProvider);
+                },
+              ),
+            )
+          : AdaptivePageBody(
+              maxWidth: 760,
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+                children: [
+                  if (purchases.isEmpty)
+                    _FirstPurchaseCard(onNewPurchase: newPurchase)
+                  else
+                    _HeroBalanceCard(
+                      owedMinor: totals.owed,
+                      recoveredMinor: totals.recovered,
+                      recoveryRate: totals.recoveryRate,
+                      activePurchasesCount: totals.active,
+                      owingFriendsCount: owingFriends.length,
+                      hasOverdue: owingFriends.any((f) => f.hasOverdue),
+                      currency: currency,
+                    ),
+                  const SizedBox(height: 14),
+                  _QuickActionsRow(
+                    onNewPurchase: purchases.isEmpty ? null : newPurchase,
+                    onAddFriend: () {
                       HapticFeedback.lightImpact();
-                      ref.invalidate(purchasesProvider);
-                      ref.invalidate(friendsProvider);
-                      ref.invalidate(squadsProvider);
+                      _addFriend(context, ref);
+                    },
+                    onSquads: () {
+                      HapticFeedback.selectionClick();
+                      context.push('/squads');
                     },
                   ),
-                )
-              : AdaptivePageBody(
-                  maxWidth: 760,
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-                    children: [
-                      if (showOnboarding) ...[
-                        _OnboardingCard(
-                          onLoadDemo: () {
-                            HapticFeedback.lightImpact();
-                            _seedDemoData(
-                              context,
-                              ref,
-                              confirmReplace: hasAnyRecords,
-                            );
-                          },
-                          onAddFriend: () {
-                            HapticFeedback.lightImpact();
-                            _addFriend(context, ref);
-                          },
-                          onDismiss: () {
-                            HapticFeedback.selectionClick();
-                            ref
-                                .read(repositoryProvider)
-                                .updateSettings(onboardingDismissed: true);
-                          },
-                        ),
-                        const SizedBox(height: 16),
-                      ],
-                      _HeroBalanceCard(
-                        owedMinor: insights?.totalOwedToMeMinor ?? 0,
-                        recoveredMinor: insights?.totalRecoveredMinor ?? 0,
-                        recoveryRate: insights?.recoveryRate ?? 1.0,
-                        activePurchasesCount:
-                            insights?.activePurchasesCount ?? 0,
-                        owingFriendsCount: owingFriends.length,
-                        hasOverdue: owingFriends.any((f) => f.hasOverdue),
-                        currency: currency,
-                      ),
-                      const SizedBox(height: 14),
-                      _QuickActionsRow(
-                        onNewPurchase: () {
-                          HapticFeedback.lightImpact();
-                          context.push('/purchases/new');
-                        },
-                        onAddFriend: () {
-                          HapticFeedback.lightImpact();
-                          _addFriend(context, ref);
-                        },
-                        onSquads: () {
-                          HapticFeedback.selectionClick();
-                          context.push('/squads');
-                        },
-                      ),
-                      if (overduePurchases.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        _OverdueAlertBanner(
-                          overdueCount: overduePurchases.length,
-                          oldestOverdue: overduePurchases.first,
-                          currency: currency,
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            context.push(
-                              '/purchases/${overduePurchases.first.id}',
-                            );
-                          },
-                        ),
-                      ],
-                      if (owingFriends.isNotEmpty) ...[
-                        const SizedBox(height: 18),
-                        SectionHeader(
-                          title: 'Who Owes You',
-                          subtitle: owingFriends.length == 1
-                              ? '1 friend with an open balance'
-                              : '${owingFriends.length} friends with open balances',
-                          actionLabel: 'See All',
-                          onAction: () {
-                            HapticFeedback.selectionClick();
-                            context.go('/friends');
-                          },
-                        ),
-                        const SizedBox(height: 10),
-                        SizedBox(
-                          height: 166,
-                          child: ListView.separated(
-                            scrollDirection: Axis.horizontal,
-                            clipBehavior: Clip.none,
-                            itemCount: owingFriends.length,
-                            separatorBuilder: (_, _) =>
-                                const SizedBox(width: 12),
-                            itemBuilder: (context, index) {
-                              final summary = owingFriends[index];
-                              return _OwingFriendSpotlightCard(
-                                summary: summary,
-                                currency: currency,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  context.push('/friends/${summary.friend.id}');
-                                },
-                                onQuickSettle: () {
-                                  HapticFeedback.selectionClick();
-                                  _quickSettleFriend(
-                                    context,
-                                    ref,
-                                    summary,
-                                    currency,
-                                  );
-                                },
-                              );
-                            },
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 18),
-                      SectionHeader(
-                        title: 'Recent Purchases',
-                        subtitle: purchases.isEmpty
-                            ? null
-                            : 'Latest shared outings & bills',
-                        actionLabel: purchases.isNotEmpty ? 'See All' : null,
-                        onAction: purchases.isNotEmpty
-                            ? () {
-                                HapticFeedback.selectionClick();
-                                context.go('/purchases');
-                              }
-                            : null,
-                      ),
-                      const SizedBox(height: 10),
-                      if (recentPurchases.isEmpty)
-                        Card(
-                          child: EmptyState(
-                            icon: Icons.receipt_long_rounded,
-                            title: 'No purchases yet',
-                            subtitle:
-                                'Covered cinema tickets, dinner, or a trip? Log it in seconds and track who has paid you back.',
-                            actionLabel: 'New Purchase',
-                            onAction: () {
-                              HapticFeedback.lightImpact();
-                              context.push('/purchases/new');
-                            },
-                            secondaryActionLabel: 'Load Demo Data',
-                            onSecondaryAction: () {
-                              HapticFeedback.lightImpact();
-                              _seedDemoData(
-                                context,
-                                ref,
-                                confirmReplace: hasAnyRecords,
-                              );
-                            },
-                          ),
-                        )
-                      else
-                        for (var i = 0; i < recentPurchases.length; i++) ...[
-                          PurchaseCard(
-                            purchase: recentPurchases[i],
+                  if (oldestOverdue != null) ...[
+                    const SizedBox(height: 10),
+                    _OverdueAlertBanner(
+                      overdueCount: overdueCount,
+                      oldestOverdue: oldestOverdue,
+                      currency: currency,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        context.push('/purchases/${oldestOverdue.id}');
+                      },
+                    ),
+                  ],
+                  if (owingFriends.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    SectionHeader(
+                      title: 'Who Owes You',
+                      subtitle: owingFriends.length == 1
+                          ? '1 friend with an open balance'
+                          : '${owingFriends.length} friends with open balances',
+                      actionLabel: 'See All',
+                      onAction: () {
+                        HapticFeedback.selectionClick();
+                        context.go('/friends');
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      height: 106 + MediaQuery.textScalerOf(context).scale(64),
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        clipBehavior: Clip.none,
+                        itemCount: owingFriends.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 12),
+                        itemBuilder: (context, index) {
+                          final summary = owingFriends[index];
+                          return _OwingFriendSpotlightCard(
+                            summary: summary,
                             currency: currency,
                             onTap: () {
                               HapticFeedback.selectionClick();
-                              context
-                                  .push('/purchases/${recentPurchases[i].id}');
+                              context.push('/friends/${summary.friend.id}');
                             },
-                          ),
-                          if (i < recentPurchases.length - 1)
-                            const SizedBox(height: 12),
-                        ],
+                            onQuickSettle: () {
+                              HapticFeedback.selectionClick();
+                              _quickSettleFriend(
+                                context,
+                                ref,
+                                summary,
+                                currency,
+                              );
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                  if (recentPurchases.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    SectionHeader(
+                      title: 'Recent Purchases',
+                      actionLabel: 'See All',
+                      onAction: () => context.go('/purchases'),
+                    ),
+                    const SizedBox(height: 10),
+                    for (var i = 0; i < recentPurchases.length; i++) ...[
+                      PurchaseCard(
+                        purchase: recentPurchases[i],
+                        currency: currency,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          context.push('/purchases/${recentPurchases[i].id}');
+                        },
+                      ),
+                      if (i < recentPurchases.length - 1)
+                        const SizedBox(height: 12),
                     ],
-                  ),
-                ),
-    );
-  }
-
-  Future<void> _seedDemoData(
-    BuildContext context,
-    WidgetRef ref, {
-    required bool confirmReplace,
-  }) async {
-    if (confirmReplace) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Replace existing data?'),
-          content: const Text(
-            'Loading demo data will replace your existing friends, squads, and purchases with sample records.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Cancel'),
+                  ] else if (summaries.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    SectionHeader(
+                      title: 'Split with a friend',
+                      actionLabel: 'See All',
+                      onAction: () => context.go('/friends'),
+                    ),
+                    const SizedBox(height: 10),
+                    Card(
+                      child: Column(
+                        children: [
+                          for (final summary in summaries.take(4))
+                            ListTile(
+                              leading: FriendAvatar(
+                                name: summary.friend.name,
+                                colorValue: summary.friend.avatarColor,
+                                emoji: summary.friend.emoji,
+                              ),
+                              title: Text(
+                                summary.friend.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              trailing: const Icon(Icons.add_rounded),
+                              onTap: () => context.push(
+                                '/purchases/new?friendId=${summary.friend.id}',
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ] else if (!dismissed) ...[
+                    const SizedBox(height: 24),
+                    _GettingStarted(
+                      onDismiss: () => ref
+                          .read(repositoryProvider)
+                          .updateSettings(onboardingDismissed: true),
+                    ),
+                  ],
+                ],
+              ),
             ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Load Demo Data'),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true || !context.mounted) return;
-    }
-    await ref.read(repositoryProvider).seedDemoData();
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Loaded sample friends, squads, and purchases.'),
-      ),
     );
   }
 
   Future<void> _addFriend(BuildContext context, WidgetRef ref) async {
     final result = await showFriendFormSheet(context);
-    if (result == null) return;
-    await ref.read(repositoryProvider).createFriend(
-          name: result.name,
-          handle: result.handle,
-          note: result.note,
-          avatarColor: result.avatarColor,
-          emoji: result.emoji,
+    if (result == null || !context.mounted) return;
+    try {
+      final id = await ref
+          .read(repositoryProvider)
+          .createFriend(
+            name: result.name,
+            handle: result.handle,
+            note: result.note,
+            avatarColor: result.avatarColor,
+            emoji: result.emoji,
+          );
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Added ${result.name}.'),
+          action: SnackBarAction(
+            label: 'Split bill',
+            onPressed: () {
+              if (context.mounted) context.push('/purchases/new?friendId=$id');
+            },
+          ),
+        ),
+      );
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Couldn’t save this friend. Please try again.'),
+          ),
         );
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Added ${result.name} to your friends.')),
-    );
+      }
+    }
   }
 
   Future<void> _quickSettleFriend(
@@ -343,135 +306,183 @@ class HomeScreen extends ConsumerWidget {
     final sheetResult = await showRecordPaymentSheet(
       context,
       title: 'Settle with ${summary.friend.name}',
-      subtitle: 'Applied oldest-first across ${summary.unpaidSharesCount} '
+      subtitle:
+          'Applied oldest-first across ${summary.unpaidSharesCount} '
           'unpaid ${summary.unpaidSharesCount == 1 ? 'item' : 'items'}.',
       remainingMinor: summary.totalOwedMinor,
       currency: currency,
       confirmLabel: 'Apply Payment',
     );
-    if (sheetResult == null) return;
+    if (sheetResult == null || !context.mounted) return;
+    try {
+      final repo = ref.read(repositoryProvider);
+      final result = await repo.settleFriendFifo(
+        friendId: summary.friend.id,
+        amountMinor: sheetResult.amountMinor,
+        method: sheetResult.method,
+        note: sheetResult.note,
+        paidAt: sheetResult.paidAt,
+      );
+      if (!context.mounted) return;
+      if (result.appliedMinor <= 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('This balance has already been settled.'),
+          ),
+        );
+        return;
+      }
 
-    final repo = ref.read(repositoryProvider);
-    final result = await repo.settleFriendFifo(
-      friendId: summary.friend.id,
-      amountMinor: sheetResult.amountMinor,
-      method: sheetResult.method,
-      note: sheetResult.note,
-      paidAt: sheetResult.paidAt,
-    );
-    if (!context.mounted) return;
-    if (result.appliedMinor <= 0) return;
-
-    HapticFeedback.mediumImpact();
-    final formatted = MoneyFormatter.format(result.appliedMinor, currency);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Recorded $formatted from ${summary.friend.name}.'),
-        action: SnackBarAction(
-          label: 'Undo',
-          onPressed: () => repo.deletePaymentBatch(result.batchId),
+      HapticFeedback.mediumImpact();
+      final formatted = MoneyFormatter.format(result.appliedMinor, currency);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Recorded $formatted from ${summary.friend.name}.'),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () => repo.deletePaymentBatch(result.batchId),
+          ),
         ),
+      );
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Couldn’t record this payment. Please try again.'),
+          ),
+        );
+      }
+    }
+  }
+}
+
+class _FirstPurchaseCard extends StatelessWidget {
+  const _FirstPurchaseCard({required this.onNewPurchase});
+  final VoidCallback onNewPurchase;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(24),
+        gradient: const LinearGradient(
+          colors: [
+            PayBackColors.emeraldForest,
+            PayBackColors.emeraldDeep,
+            Color(0xFF087F77),
+          ],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+      ),
+      child: Stack(
+        children: [
+          Positioned(
+            top: -22,
+            right: -14,
+            child: Transform.rotate(
+              angle: 0.22,
+              child: const Icon(
+                Icons.receipt_long_rounded,
+                size: 154,
+                color: Color(0x16FFFFFF),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(22),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Split your first bill',
+                  style: text.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                    letterSpacing: -0.5,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Enter what you paid and who shared it. PayBack tracks what each friend owes you.',
+                  style: text.bodyMedium?.copyWith(
+                    color: Colors.white,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 20),
+                FilledButton.icon(
+                  onPressed: onNewPurchase,
+                  icon: const Icon(Icons.add_rounded),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: PayBackColors.emeraldForest,
+                  ),
+                  label: const Text('New Purchase'),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _OnboardingCard extends StatelessWidget {
-  const _OnboardingCard({
-    required this.onLoadDemo,
-    required this.onAddFriend,
-    required this.onDismiss,
-  });
-
-  final VoidCallback onLoadDemo;
-  final VoidCallback onAddFriend;
+class _GettingStarted extends StatelessWidget {
+  const _GettingStarted({required this.onDismiss});
   final VoidCallback onDismiss;
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final scheme = Theme.of(context).colorScheme;
-
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: isDark
-            ? PayBackColors.emeraldSoftDark.withValues(alpha: 0.45)
-            : PayBackColors.emeraldSoftLight.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: scheme.primary.withValues(alpha: 0.28),
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'How it works',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Dismiss',
+              onPressed: onDismiss,
+              icon: const Icon(Icons.close_rounded, size: 19),
+            ),
+          ],
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: scheme.primary.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(
-                  Icons.auto_awesome_rounded,
-                  color: scheme.primary,
-                  size: 20,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Welcome to PayBack',
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Track group purchases you fronted, record partial or instant repayments, and send friendly reminders.',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            height: 1.35,
-                          ),
-                    ),
-                  ],
-                ),
-              ),
-              IconButton(
-                tooltip: 'Dismiss',
-                visualDensity: VisualDensity.compact,
-                onPressed: onDismiss,
-                icon: const Icon(Icons.close_rounded, size: 18),
-              ),
-            ],
+        for (final (icon, label) in [
+          (
+            Icons.call_split_rounded,
+            'Split evenly, by share, by amount or by item.',
           ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              FilledButton.icon(
-                onPressed: onLoadDemo,
-                icon: const Icon(Icons.bolt_rounded, size: 18),
-                label: const Text('Load Demo Data'),
-              ),
-              OutlinedButton.icon(
-                onPressed: onAddFriend,
-                style: OutlinedButton.styleFrom(
-                  backgroundColor: Theme.of(context).cardTheme.color,
-                ),
-                icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
-                label: const Text('Add First Friend'),
-              ),
-            ],
+          (
+            Icons.payments_outlined,
+            'Record full or partial payments as they arrive.',
           ),
-        ],
-      ),
+          (
+            Icons.chat_bubble_outline_rounded,
+            'Copy a reminder for anyone who still owes you.',
+          ),
+        ])
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 9),
+            child: Row(
+              children: [
+                Icon(icon, size: 21, color: theme.colorScheme.primary),
+                const SizedBox(width: 14),
+                Expanded(child: Text(label, style: theme.textTheme.bodyMedium)),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }
@@ -523,9 +534,9 @@ class _HeroBalanceCard extends StatelessWidget {
           decoration: const BoxDecoration(
             gradient: LinearGradient(
               colors: [
-                Color(0xFF047857),
-                Color(0xFF059669),
-                Color(0xFF0D9488),
+                PayBackColors.emeraldForest,
+                PayBackColors.emeraldDeep,
+                Color(0xFF087F77),
               ],
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
@@ -598,9 +609,7 @@ class _HeroBalanceCard extends StatelessWidget {
                             'Owed to You',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleSmall
+                            style: Theme.of(context).textTheme.titleSmall
                                 ?.copyWith(
                                   color: Colors.white.withValues(alpha: 0.88),
                                   fontWeight: FontWeight.w600,
@@ -675,11 +684,11 @@ class _HeroBalanceCard extends StatelessWidget {
                       owedMinor,
                       currency: currency,
                       style: Theme.of(context).textTheme.displaySmall?.copyWith(
-                            color: Colors.white,
-                            fontSize: 34,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -1.1,
-                          ),
+                        color: Colors.white,
+                        fontSize: 34,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -1.1,
+                      ),
                     ),
                     const SizedBox(height: 5),
                     Text(
@@ -741,7 +750,7 @@ class _HeroBalanceCard extends StatelessWidget {
                         Expanded(
                           child: _HeroMetricPill(
                             icon: Icons.trending_up_rounded,
-                            label: 'Recovery Rate',
+                            label: 'Recovered',
                             valueChild: Text(
                               '$pct%',
                               style: const TextStyle(
@@ -784,9 +793,7 @@ class _HeroMetricPill extends StatelessWidget {
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.18),
-        ),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
       ),
       child: Row(
         children: [
@@ -871,8 +878,9 @@ class _OverdueAlertBanner extends StatelessWidget {
                   width: 34,
                   height: 34,
                   decoration: BoxDecoration(
-                    color: PayBackColors.rose
-                        .withValues(alpha: isDark ? 0.24 : 0.14),
+                    color: PayBackColors.rose.withValues(
+                      alpha: isDark ? 0.24 : 0.14,
+                    ),
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Icon(
@@ -893,29 +901,24 @@ class _OverdueAlertBanner extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                              color: roseAccent,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 13.5,
-                            ),
+                          color: roseAccent,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                        ),
                       ),
                       const SizedBox(height: 1),
                       Text(
                         '${oldestOverdue.title} · $remainingLabel left',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              fontSize: 12,
-                            ),
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(fontSize: 12),
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(width: 6),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  size: 20,
-                  color: roseAccent,
-                ),
+                Icon(Icons.chevron_right_rounded, size: 20, color: roseAccent),
               ],
             ),
           ),
@@ -932,7 +935,7 @@ class _QuickActionsRow extends StatelessWidget {
     required this.onSquads,
   });
 
-  final VoidCallback onNewPurchase;
+  final VoidCallback? onNewPurchase;
   final VoidCallback onAddFriend;
   final VoidCallback onSquads;
 
@@ -940,16 +943,18 @@ class _QuickActionsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Expanded(
-          child: _QuickActionButton(
-            icon: Icons.add_rounded,
-            label: 'New Purchase',
-            accentColor: PayBackColors.emerald,
-            isPrimary: true,
-            onTap: onNewPurchase,
+        if (onNewPurchase != null) ...[
+          Expanded(
+            child: _QuickActionButton(
+              icon: Icons.add_rounded,
+              label: 'New Purchase',
+              accentColor: PayBackColors.emerald,
+              isPrimary: true,
+              onTap: onNewPurchase!,
+            ),
           ),
-        ),
-        const SizedBox(width: 10),
+          const SizedBox(width: 10),
+        ],
         Expanded(
           child: _QuickActionButton(
             icon: Icons.person_add_alt_1_rounded,
@@ -995,7 +1000,7 @@ class _QuickActionButton extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 13),
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 13),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1017,12 +1022,9 @@ class _QuickActionButton extends StatelessWidget {
               const SizedBox(height: 8),
               Text(
                 label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                    ),
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.labelMedium
+                    ?.copyWith(fontSize: 12.5, fontWeight: FontWeight.w600),
               ),
             ],
           ),
@@ -1053,7 +1055,7 @@ class _OwingFriendSpotlightCard extends StatelessWidget {
         : null;
 
     return SizedBox(
-      width: 186,
+      width: 126 + MediaQuery.textScalerOf(context).scale(64),
       child: Card(
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -1090,9 +1092,9 @@ class _OwingFriendSpotlightCard extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        color: scheme.onSurface,
-                        fontWeight: FontWeight.w700,
-                      ),
+                    color: scheme.onSurface,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
                 const SizedBox(height: 3),
                 Text(
@@ -1100,9 +1102,8 @@ class _OwingFriendSpotlightCard extends StatelessWidget {
                   '${oldestLabel != null ? ' · $oldestLabel' : ''}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        fontSize: 11.5,
-                      ),
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(fontSize: 11.5),
                 ),
                 const Spacer(),
                 Row(
@@ -1111,7 +1112,8 @@ class _OwingFriendSpotlightCard extends StatelessWidget {
                       child: MoneyText(
                         summary.totalOwedMinor,
                         currency: currency,
-                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(
                               fontWeight: FontWeight.w800,
                               color: summary.hasOverdue
                                   ? PayBackColors.rose
@@ -1121,10 +1123,7 @@ class _OwingFriendSpotlightCard extends StatelessWidget {
                     ),
                     if (summary.hasOverdue) ...[
                       const SizedBox(width: 4),
-                      const StatusBadge(
-                        label: 'Overdue',
-                        tone: BadgeTone.rose,
-                      ),
+                      const StatusBadge(label: 'Overdue', tone: BadgeTone.rose),
                     ],
                   ],
                 ),

@@ -15,6 +15,8 @@ class PayBackApp extends ConsumerStatefulWidget {
 
 class _PayBackAppState extends ConsumerState<PayBackApp> {
   late final GoRouter _router;
+  final _light = PayBackTheme.light();
+  final _dark = PayBackTheme.dark();
 
   @override
   void initState() {
@@ -30,14 +32,15 @@ class _PayBackAppState extends ConsumerState<PayBackApp> {
 
   @override
   Widget build(BuildContext context) {
-    final settings = ref.watch(settingsProvider);
+    final mode = ref.watch(settingsProvider.select((s) => s.themeMode));
 
     return MaterialApp.router(
       title: 'PayBack',
       debugShowCheckedModeBanner: false,
-      theme: PayBackTheme.light(),
-      darkTheme: PayBackTheme.dark(),
-      themeMode: settings.themeMode,
+      theme: _light,
+      darkTheme: _dark,
+      themeMode: mode,
+      themeAnimationDuration: Duration.zero,
       routerConfig: _router,
     );
   }

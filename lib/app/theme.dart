@@ -51,7 +51,7 @@ class PayBackTheme {
     final scheme = ColorScheme.fromSeed(
       seedColor: PayBackColors.emerald,
       brightness: Brightness.light,
-      primary: PayBackColors.emerald,
+      primary: PayBackColors.emeraldDeep,
       onPrimary: Colors.white,
       primaryContainer: PayBackColors.emeraldSoftLight,
       onPrimaryContainer: PayBackColors.emeraldDeep,
@@ -245,7 +245,7 @@ class PayBackTheme {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
           ),
-          textStyle: const TextStyle(
+          textStyle: textTheme.labelLarge?.copyWith(
             fontWeight: FontWeight.w600,
             fontSize: 15,
             letterSpacing: -0.1,
@@ -259,7 +259,7 @@ class PayBackTheme {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
           ),
-          textStyle: const TextStyle(
+          textStyle: textTheme.labelLarge?.copyWith(
             fontWeight: FontWeight.w600,
             fontSize: 14,
             letterSpacing: -0.1,
@@ -274,7 +274,7 @@ class PayBackTheme {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
           ),
-          textStyle: const TextStyle(
+          textStyle: textTheme.labelLarge?.copyWith(
             fontWeight: FontWeight.w600,
             fontSize: 13,
           ),
@@ -287,7 +287,7 @@ class PayBackTheme {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
         ),
-        labelStyle: TextStyle(
+        labelStyle: textTheme.labelLarge?.copyWith(
           fontWeight: FontWeight.w600,
           fontSize: 13,
           color: scheme.onSurface,

@@ -23,7 +23,7 @@ String initialsFromName(String name) {
       .toList();
   if (parts.isEmpty) return '?';
   if (parts.length == 1) {
-    return parts.first.substring(0, parts.first.length >= 2 ? 2 : 1).toUpperCase();
+    return parts.first.characters.take(2).toString().toUpperCase();
   }
-  return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+  return '${parts.first.characters.first}${parts.last.characters.first}'.toUpperCase();
 }

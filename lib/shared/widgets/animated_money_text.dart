@@ -32,16 +32,20 @@ class AnimatedMoneyText extends StatelessWidget {
       duration: duration,
       curve: Curves.easeOutCubic,
       builder: (context, value, _) {
-        return Text(
-          MoneyFormatter.format(
-            value.round(),
-            currency,
-            showSign: showSign,
-            compactZeroDecimals: compactZeroDecimals,
+        return FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: AlignmentDirectional.centerStart,
+          child: Text(
+            MoneyFormatter.format(
+              value.round(),
+              currency,
+              showSign: showSign,
+              compactZeroDecimals: compactZeroDecimals,
+            ),
+            style: effectiveStyle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
-          style: effectiveStyle,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
         );
       },
     );
