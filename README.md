@@ -88,3 +88,20 @@ flutter build apk --debug
 # or
 flutter build apk --release
 ```
+
+## Android releases
+
+Push a version tag such as `v1.0.0`, or open [Release Android APK](https://github.com/ketr4x/PayBack/actions/workflows/release.yml) and choose **Run workflow**. Enter a new tag for the selected commit. Check **dry_run** to test the build without creating a tag or release.
+
+The workflow runs analysis and tests, then publishes a universal APK, a smaller ARM64 APK, and `SHA256SUMS.txt` with generated release notes. The tag supplies the version name and the workflow run number supplies the Android version code. Tags such as `v1.0.0-beta.1` create prereleases.
+
+For in-place updates, configure these four GitHub Actions repository secrets before the first release and keep the same signing key for future builds.
+
+| Secret | Value |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | Base64-encoded Android keystore |
+| `ANDROID_KEYSTORE_PASSWORD` | Keystore password |
+| `ANDROID_KEY_ALIAS` | Signing key alias |
+| `ANDROID_KEY_PASSWORD` | Signing key password |
+
+With no secrets, each runner signs both APKs with a temporary debug key. Partial configuration fails the build. Android requires the same signing key to update an installed copy. **Export a backup from Settings before uninstalling PayBack** if the signatures differ, then restore it after installation.
