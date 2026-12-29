@@ -86,8 +86,10 @@ jobs:
           mkdir -p release-assets
           flutter build apk "${flags[@]}"
           cp build/app/outputs/flutter-apk/app-release.apk "release-assets/PayBack-$TAG-universal.apk"
-          flutter build apk "${flags[@]}" --target-platform android-arm64
-          cp build/app/outputs/flutter-apk/app-release.apk "release-assets/PayBack-$TAG-arm64-v8a.apk"
+          # Filter native dependencies too, while keeping both APKs on the same version code.
+          flutter build apk "${flags[@]}" --target-platform android-arm64 --split-per-abi \
+            -P force-version-code-ignoring-abi=true
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "release-assets/PayBack-$TAG-arm64-v8a.apk"
           (cd release-assets && sha256sum *.apk > SHA256SUMS.txt && sha256sum --check SHA256SUMS.txt)
 
       - name: Publish GitHub release
